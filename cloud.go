@@ -564,6 +564,9 @@ func (a *App) cloudStream(w http.ResponseWriter, r *http.Request, it *Item) {
 		}
 		resp, err = vodClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			log.Printf("nube: fallo al conectar (intento %d): %v", attempt+1, cleanErr(err))
 			resp = nil
 			continue
@@ -602,13 +605,14 @@ func (a *App) cloudStream(w http.ResponseWriter, r *http.Request, it *Item) {
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			_ = rc.SetWriteDeadline(time.Now().Add(45 * time.Second))
+			// la tele deja de leer cuando tiene el búfer lleno (o en pausa): margen amplio antes de dar el cliente por perdido
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
 		}
 		if rerr != nil {
-			if rerr != io.EOF {
+			if rerr != io.EOF && ctx.Err() == nil {
 				log.Printf("nube: lectura interrumpida: %v", cleanErr(rerr))
 			}
 			return

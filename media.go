@@ -876,7 +876,11 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 		"-max_muxing_queue_size", "2048")
 	ctype := "video/mp4"
 	if r.URL.Query().Get("f") == "ts" {
-		// MPEG-TS para el reproductor MSE (televisores: el MP4 fragmentado en <video> da audio sin imagen en LG webOS)
+		// MPEG-TS para el reproductor MSE (televisores: el MP4 fragmentado en <video> da audio sin imagen en LG webOS).
+		// Sin fotogramas B: su retraso de presentación dejaba el audio algo adelantado en la tele tras cada salto.
+		if enc {
+			args = append(args, "-bf", "0")
+		}
 		args = append(args, "-muxdelay", "0", "-f", "mpegts", "pipe:1")
 		ctype = "video/mp2t"
 	} else {
@@ -910,11 +914,16 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "no-store")
 	rc := http.NewResponseController(w)
+	var sent int64
+	t0 := time.Now()
 	write := func(b []byte) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second)) // un cliente colgado no retiene ffmpeg
+		// la conversión va más deprisa que la reproducción: con el búfer lleno (o en pausa) el reproductor deja de leer
+		// durante minutos. Antes se cortaba a los 30 s y la tele se quedaba parada al agotar lo que tenía guardado.
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 		if _, err := w.Write(b); err != nil {
 			return false
 		}
+		sent += int64(len(b))
 		return rc.Flush() == nil
 	}
 	ok := write(buf[:n])
@@ -924,8 +933,20 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 			ok = write(buf[:n])
 		}
 	}
+	clientGone := ctx.Err() != nil || !ok || strings.TrimSpace(stderr.String()) == "" // sin mensaje: ffmpeg fue detenido
 	cancel()
-	_ = cmd.Wait()
+	werr := cmd.Wait()
+	// resumen para Ajustes → Depuración (solo conversiones largas o que acaban por un error)
+	why := "fin del vídeo"
+	switch {
+	case clientGone:
+		why = "el reproductor cerró o saltó"
+	case werr != nil:
+		why = "ffmpeg: " + strings.ReplaceAll(stderr.String(), input, label)
+	}
+	if d := time.Since(t0); d > 2*time.Minute || (werr != nil && !clientGone) {
+		log.Printf("conversión %s (%s, desde %.0f s): %.1f min, %d MB enviados; %s", title, mode, ss, d.Minutes(), sent>>20, why)
+	}
 }
 
 // GET /api/keyframe/{id}?t=: fotograma clave anterior a t. En la conversión por copia el vídeo solo puede

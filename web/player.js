@@ -33,6 +33,9 @@ function openUI(kind) {
     kind === 'live' ? el('span', { class: 'liveb', style: 'margin-left:auto', text: 'EN DIRECTO' }) : null);
   ui.wrap = el('div', { class: 'pw' }, v, ui.top, ui.spin, ui.msg);
   st = { kind, ui, tok: 0, retries: 0 };
+  // entrada en el historial: el botón Atrás del sistema (webOS lo gestiona con history.back) cierra el reproductor
+  // en vez de pedir salir de la app
+  try { if (!(history.state && history.state.lp)) history.pushState({ lp: 1 }, ''); } catch { /* nada */ }
   try { if (window.LuminaApp && LuminaApp.immersive) LuminaApp.immersive(true); } catch { /* app antigua */ }
 
   const vol = parseFloat(localStorage.getItem('lvol') ?? '1');
@@ -87,6 +90,8 @@ function onKey(e) {
   if (!st || !$('#modal').hidden) return;
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
   const v = st.ui.v, live = st.kind === 'live';
+  // webOS convierte la tecla Atrás (461) en history.back(): lo resuelve el evento popstate (cierra el menú o el reproductor)
+  if (isWebOS && e.keyCode === 461 && history.state && history.state.lp) return;
   if (st.ui.tm && !st.ui.tm.hidden) {   // menú de audio/subtítulos abierto
     if (e.key === 'Escape' || e.key === 'c' || e.keyCode === 461 || e.keyCode === 10009) { e.preventDefault(); e.stopPropagation(); toggleMenu(false); return; }
     if (e.target.closest && e.target.closest('.tmenu')) return;
@@ -118,7 +123,17 @@ function onKey(e) {
   if (h) { e.preventDefault(); e.stopPropagation(); wake(); }
 }
 
-function close() { const had = !!st; teardown(true); if (had && window.L.refresh) { window.L.refresh(); setTimeout(() => { if (!st && window.L.refresh) window.L.refresh(); }, 1500); } }
+addEventListener('popstate', () => {
+  if (!st || (history.state && history.state.lp)) return;
+  if (st.ui.tm && !st.ui.tm.hidden) { toggleMenu(false); try { history.pushState({ lp: 1 }, ''); } catch { /* nada */ } return; } // Atrás con el menú abierto: solo cierra el menú
+  close(true);
+});
+const isWebOS = /Web0S|webOS/i.test(navigator.userAgent);
+
+function close(fromHistory) {
+  const had = !!st;
+  if (fromHistory !== true && history.state && history.state.lp) { try { history.back(); } catch { /* nada */ } } // quita la entrada del reproductor
+  teardown(true); if (had && window.L.refresh) { window.L.refresh(); setTimeout(() => { if (!st && window.L.refresh) window.L.refresh(); }, 1500); } }
 
 function teardown(save) {
   if (!st) return;
@@ -206,7 +221,18 @@ async function vod(id, opts = {}) {
   st.audio = 0; st.sub = 'off';
   // idioma preferido de la última vez (se recuerda al elegir)
   const pa = localStorage.getItem('alang'), ps = localStorage.getItem('slang');
-  if (pa && it.audio.length > 1) { const k = it.audio.findIndex(t => lc(t.l) === pa); if (k > 0) { st.audio = k; st.mode = it.plan === 'x264' || tvX264(it) ? 'x264' : 'remux'; } }
+  if (it.audio.length > 1) {
+    // por defecto, español de España (castellano) antes que latino; si no hay español, el idioma elegido la última vez
+    const sc = t => {
+      const l = lc(t.l), ti = (t.n || '').toLowerCase();
+      if (/latin|lat\b|m[eé]x|hispano|am[eé]rica/.test(ti)) return 1;
+      if (['spa', 'es', 'esp', 'spanish', 'cas'].includes(l) || /castellano|espa[ñn]ol|spanish/.test(ti)) return /castellano|espa[ñn]a|spain|\bcast\b|es-es/.test(ti) ? 4 : 3;
+      return pa && l === pa ? 2 : 0;
+    };
+    let k = 0;
+    it.audio.forEach((t, i) => { if (sc(t) > sc(it.audio[k])) k = i; });
+    if (k > 0 && sc(it.audio[k]) >= 2) { st.audio = k; st.mode = it.plan === 'x264' || tvX264(it) ? 'x264' : 'remux'; }
+  }
   if (ps && ps !== 'off') {
     const e = it.esubs.find(t => lc(t.l) === ps); const f = it.subs.findIndex(t => lc(t.l) === ps);
     if (e) st.sub = 'e' + e.i; else if (f >= 0) st.sub = 'f' + it.subs[f].n;
@@ -222,9 +248,22 @@ async function vod(id, opts = {}) {
   v.addEventListener('ended', onEnded);
   v.addEventListener('error', () => onVideoErr('error del vídeo: ' + verr(v)));
   // vigilante de imagen negra: si el audio avanza pero el decodificador no da vídeo (videoWidth 0), se pasa al modo siguiente
-  let bt = 0, at = 0;
+  let bt = 0, at = 0, lastT = -1, stuck = 0, lastFix = 0;
   const blk = setInterval(() => {
     if (!st || st.kind !== 'vod' || st.ui.v !== v) { clearInterval(blk); return; }
+    // atasco: reproduciendo pero el tiempo no avanza (la conexión o la conversión se cortaron): se retoma desde ese punto
+    if (!v.paused && !v.ended && !st.ended && st.wait == null && st.pend == null && v.src) {
+      const now = v.currentTime;
+      if (now > 1 && Math.abs(now - lastT) < 0.05) stuck++; else stuck = 0; // solo una vez empezada la reproducción
+      lastT = now;
+      if (stuck >= 10 && Date.now() - lastFix > 20000) {
+        stuck = 0; lastFix = Date.now();
+        const t = cur();
+        report(`${what()} atascado en ${Math.round(t)} s (modo ${st.mode}${st.tsDone ? ', conversión terminada' : ''}, estado ${v.readyState}); se retoma`);
+        st.mode === 'direct' ? (v.currentTime = Math.max(0, v.currentTime - 0.5)) : load(Math.max(0, t - 1));
+        return;
+      }
+    } else { stuck = 0; lastT = -1; }
     if (v.paused || v.ended || v.readyState < 2 || v.currentTime < 0.5) { bt = 0; return; }
     // sin audio: el vídeo se decodifica pero el audio no (AC3/E-AC3/DTS que el navegador no admite) → conversión del audio
     if (st.mode === 'direct' && st.it.ffmpeg && v.currentTime > 2.5 && noAudio(v)) { if (++at >= 2) { at = 0; onVideoErr('sin audio'); return; } } else at = 0;
@@ -566,10 +605,16 @@ function onLiveErr(tok) {
   if (!st || st.kind !== 'live' || tok !== st.tok) return;
   const v = st.ui.v;
   report(`directo «${st.chan.n}» (modo ${st.clean || 0}, intento ${st.retries + 1}): ${st.lastErr || (v.error ? 'error del vídeo ' + verr(v) : 'no llega imagen')}; estado ${v.readyState}, t=${(v.currentTime || 0).toFixed(1)}`);
-  // en ordenador y móvil se salta directamente al MP4 (modo 2), que es el que funciona cuando mpegts.js no puede;
-  // en la tele (webOS) el MP4 en <video> da problemas, así que allí se prueba antes el TS limpio (modo 1)
+  // se prueban los modos que falten, sin repetir: en ordenador y móvil antes el MP4 (modo 2), que es el que funciona cuando
+  // mpegts.js no puede; en la tele (webOS) el MP4 en <video> da problemas, así que allí va antes el TS limpio (modo 1)
   const tv = document.documentElement.classList.contains('tv');
-  if (st.retries < 3) { st.retries++; st.clean = Math.max(st.clean || 0, !tv || st.retries >= 2 ? 2 : 1); const t = tok; setTimeout(() => { if (st && st.tok === t) tune(false); }, 1500); return; }
+  if (!st.retries || !st.tried) st.tried = new Set([st.clean || 0]);
+  const next = (tv ? [0, 1, 2] : [0, 2, 1]).find(m => !st.tried.has(m));
+  if (st.retries < 3) {
+    st.retries++;
+    if (next !== undefined) { st.tried.add(next); st.clean = next; }
+    const t = tok; setTimeout(() => { if (st && st.tok === t) tune(false); }, 1500); return;
+  }
   destroyMp();
   showMsg('No se puede reproducir este canal ahora. Puede que el proveedor no responda, que el canal esté caído o que otra persona haya cambiado de canal.' + (st.lastErr ? ' (' + st.lastErr + ')' : ''),
     [{ label: 'Reintentar', pri: true, fn: () => { st.retries = 0; tune(false); } }, { label: 'Cerrar', fn: close }]);

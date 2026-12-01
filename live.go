@@ -395,6 +395,9 @@ func (ls *LiveStream) connect(ctx context.Context, url, ua string) (*http.Respon
 		r, err := liveClient.Do(req)
 		if err != nil {
 			lastErr = cleanErr(err)
+			if ctx.Err() != nil { // se cambió de canal antes de conectar: no es un fallo
+				return nil, errors.New("cancelado")
+			}
 			log.Printf("directo: fallo al conectar (intento %d): %v", attempt+1, lastErr)
 			continue
 		}
@@ -443,7 +446,9 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 	log.Printf("directo: abriendo canal %d", ls.id)
 	resp, err := ls.connect(ctx, url, ua)
 	if err != nil {
-		log.Printf("directo: canal %d no se pudo abrir tras %.1fs: %v", ls.id, time.Since(t0).Seconds(), err)
+		if ctx.Err() == nil {
+			log.Printf("directo: canal %d no se pudo abrir tras %.1fs: %v", ls.id, time.Since(t0).Seconds(), err)
+		}
 		ls.finish(err)
 		return
 	}
@@ -621,7 +626,7 @@ func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.Respons
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
-		"-fflags", "+genpts+discardcorrupt+nobuffer", "-analyzeduration", "700000", "-probesize", "1200000",
+		"-fflags", "+genpts+discardcorrupt+nobuffer", "-analyzeduration", "2500000", "-probesize", "4000000",
 		"-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy",
 		// el audio se pasa siempre a AAC estéreo: muchos canales emiten AC3/E-AC3 (Dolby) o MP2, que los navegadores de
 		// escritorio no decodifican (vídeo negro o «could not open»); convertir solo el audio apenas gasta CPU

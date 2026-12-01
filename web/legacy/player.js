@@ -58,6 +58,10 @@ var __async = (__this, __arguments, generator) => {
     ui.wrap = el("div", { class: "pw" }, v, ui.top, ui.spin, ui.msg);
     st = { kind, ui, tok: 0, retries: 0 };
     try {
+      if (!(history.state && history.state.lp)) history.pushState({ lp: 1 }, "");
+    } catch (e) {
+    }
+    try {
       if (window.LuminaApp && LuminaApp.immersive) LuminaApp.immersive(true);
     } catch (e) {
     }
@@ -156,6 +160,7 @@ var __async = (__this, __arguments, generator) => {
     if (!st || !$("#modal").hidden) return;
     if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
     const v = st.ui.v, live2 = st.kind === "live";
+    if (isWebOS && e.keyCode === 461 && history.state && history.state.lp) return;
     if (st.ui.tm && !st.ui.tm.hidden) {
       if (e.key === "Escape" || e.key === "c" || e.keyCode === 461 || e.keyCode === 10009) {
         e.preventDefault();
@@ -248,8 +253,27 @@ var __async = (__this, __arguments, generator) => {
       wake();
     }
   }
-  function close() {
+  addEventListener("popstate", () => {
+    if (!st || history.state && history.state.lp) return;
+    if (st.ui.tm && !st.ui.tm.hidden) {
+      toggleMenu(false);
+      try {
+        history.pushState({ lp: 1 }, "");
+      } catch (e) {
+      }
+      return;
+    }
+    close(true);
+  });
+  const isWebOS = /Web0S|webOS/i.test(navigator.userAgent);
+  function close(fromHistory) {
     const had = !!st;
+    if (fromHistory !== true && history.state && history.state.lp) {
+      try {
+        history.back();
+      } catch (e) {
+      }
+    }
     teardown(true);
     if (had && window.L.refresh) {
       window.L.refresh();
@@ -421,9 +445,18 @@ var __async = (__this, __arguments, generator) => {
       st.audio = 0;
       st.sub = "off";
       const pa = localStorage.getItem("alang"), ps = localStorage.getItem("slang");
-      if (pa && it.audio.length > 1) {
-        const k = it.audio.findIndex((t) => lc(t.l) === pa);
-        if (k > 0) {
+      if (it.audio.length > 1) {
+        const sc = (t) => {
+          const l = lc(t.l), ti = (t.n || "").toLowerCase();
+          if (/latin|lat\b|m[eé]x|hispano|am[eé]rica/.test(ti)) return 1;
+          if (["spa", "es", "esp", "spanish", "cas"].includes(l) || /castellano|espa[ñn]ol|spanish/.test(ti)) return /castellano|espa[ñn]a|spain|\bcast\b|es-es/.test(ti) ? 4 : 3;
+          return pa && l === pa ? 2 : 0;
+        };
+        let k = 0;
+        it.audio.forEach((t, i) => {
+          if (sc(t) > sc(it.audio[k])) k = i;
+        });
+        if (k > 0 && sc(it.audio[k]) >= 2) {
           st.audio = k;
           st.mode = it.plan === "x264" || tvX264(it) ? "x264" : "remux";
         }
@@ -447,11 +480,28 @@ var __async = (__this, __arguments, generator) => {
       v.addEventListener("timeupdate", tick);
       v.addEventListener("ended", onEnded);
       v.addEventListener("error", () => onVideoErr("error del v\xEDdeo: " + verr(v)));
-      let bt = 0, at = 0;
+      let bt = 0, at = 0, lastT = -1, stuck = 0, lastFix = 0;
       const blk = setInterval(() => {
         if (!st || st.kind !== "vod" || st.ui.v !== v) {
           clearInterval(blk);
           return;
+        }
+        if (!v.paused && !v.ended && !st.ended && st.wait == null && st.pend == null && v.src) {
+          const now = v.currentTime;
+          if (now > 1 && Math.abs(now - lastT) < 0.05) stuck++;
+          else stuck = 0;
+          lastT = now;
+          if (stuck >= 10 && Date.now() - lastFix > 2e4) {
+            stuck = 0;
+            lastFix = Date.now();
+            const t = cur();
+            report("".concat(what(), " atascado en ").concat(Math.round(t), " s (modo ").concat(st.mode).concat(st.tsDone ? ", conversi\xF3n terminada" : "", ", estado ").concat(v.readyState, "); se retoma"));
+            st.mode === "direct" ? v.currentTime = Math.max(0, v.currentTime - 0.5) : load(Math.max(0, t - 1));
+            return;
+          }
+        } else {
+          stuck = 0;
+          lastT = -1;
         }
         if (v.paused || v.ended || v.readyState < 2 || v.currentTime < 0.5) {
           bt = 0;
@@ -1020,9 +1070,14 @@ var __async = (__this, __arguments, generator) => {
     const v = st.ui.v;
     report("directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ", intento ").concat(st.retries + 1, "): ").concat(st.lastErr || (v.error ? "error del v\xEDdeo " + verr(v) : "no llega imagen"), "; estado ").concat(v.readyState, ", t=").concat((v.currentTime || 0).toFixed(1)));
     const tv = document.documentElement.classList.contains("tv");
+    if (!st.retries || !st.tried) st.tried = /* @__PURE__ */ new Set([st.clean || 0]);
+    const next2 = (tv ? [0, 1, 2] : [0, 2, 1]).find((m) => !st.tried.has(m));
     if (st.retries < 3) {
       st.retries++;
-      st.clean = Math.max(st.clean || 0, !tv || st.retries >= 2 ? 2 : 1);
+      if (next2 !== void 0) {
+        st.tried.add(next2);
+        st.clean = next2;
+      }
       const t = tok;
       setTimeout(() => {
         if (st && st.tok === t) tune(false);
