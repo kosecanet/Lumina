@@ -38,7 +38,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = os.Remove(startExe + ".old") // copia anterior de una actualización en Windows
+	_ = os.RemoveAll(filepath.Join(a.dir, "tmp")) // conversiones temporales de una ejecución anterior
+	_ = os.Remove(startExe + ".old")              // copia anterior de una actualización en Windows
 	mux := http.NewServeMux()
 	a.routes(mux)
 

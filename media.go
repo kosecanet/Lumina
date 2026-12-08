@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -926,11 +927,19 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 		sent += int64(len(b))
 		return rc.Flush() == nil
 	}
-	ok := write(buf[:n])
-	for ok && rerr == nil {
-		n, rerr = out.Read(buf)
-		if n > 0 {
-			ok = write(buf[:n])
+	var ok bool
+	if isCloud(it) {
+		// nube: la conversión se guarda en disco y el reproductor la lee a su ritmo. Si ffmpeg tuviera que esperar a que
+		// la tele lea (búfer lleno), dejaría de leer del proveedor y este corta la conexión al rato: la conversión
+		// acababa antes de tiempo y la tele se paraba unos minutos después.
+		ok, rerr = a.spoolSend(ctx, cancel, out, buf[:n], rerr, write)
+	} else {
+		ok = write(buf[:n])
+		for ok && rerr == nil {
+			n, rerr = out.Read(buf)
+			if n > 0 {
+				ok = write(buf[:n])
+			}
 		}
 	}
 	clientGone := ctx.Err() != nil || !ok || strings.TrimSpace(stderr.String()) == "" // sin mensaje: ffmpeg fue detenido
@@ -947,6 +956,111 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 	if d := time.Since(t0); d > 2*time.Minute || (werr != nil && !clientGone) {
 		log.Printf("conversión %s (%s, desde %.0f s): %.1f min, %d MB enviados; %s", title, mode, ss, d.Minutes(), sent>>20, why)
 	}
+}
+
+// spoolSend copia la salida de ffmpeg a un archivo temporal tan deprisa como llegue y, en paralelo, se la envía al
+// cliente desde ese archivo a su ritmo. Devuelve si el cliente sigue conectado y el error de lectura de ffmpeg.
+func (a *App) spoolSend(ctx context.Context, cancel context.CancelFunc, out io.Reader, first []byte, ferr error, write func([]byte) bool) (bool, error) {
+	dir := filepath.Join(a.dir, "tmp")
+	_ = os.MkdirAll(dir, 0o700)
+	f, err := os.CreateTemp(dir, "conv-*.bin")
+	if err != nil { // sin disco: se envía directamente
+		log.Printf("conversión: sin archivo temporal (%v); se envía sin búfer", err)
+		ok := write(first)
+		buf := make([]byte, 128<<10)
+		for ok && ferr == nil {
+			var n int
+			n, ferr = out.Read(buf)
+			if n > 0 {
+				ok = write(buf[:n])
+			}
+		}
+		return ok, ferr
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	defer f.Close()
+	var (
+		size   atomic.Int64
+		done   atomic.Bool
+		rdErr  error
+		notify = make(chan struct{}, 1)
+		finish = make(chan struct{})
+	)
+	poke := func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+	if _, err := f.Write(first); err == nil {
+		size.Store(int64(len(first)))
+	}
+	go func() { // ffmpeg → disco, sin esperar al cliente
+		defer close(finish)
+		defer poke()
+		defer done.Store(true)
+		if ferr != nil {
+			rdErr = ferr
+			return
+		}
+		buf := make([]byte, 256<<10)
+		for {
+			n, err := out.Read(buf)
+			if n > 0 {
+				if _, werr := f.Write(buf[:n]); werr != nil {
+					if ctx.Err() == nil {
+						log.Printf("conversión: no se pudo escribir el temporal: %v", werr)
+					}
+					rdErr = werr
+					return
+				}
+				size.Add(int64(n))
+				poke()
+			}
+			if err != nil {
+				rdErr = err
+				return
+			}
+		}
+	}()
+	rf, err := os.Open(name)
+	if err != nil {
+		cancel()
+		<-finish
+		return false, rdErr
+	}
+	defer rf.Close()
+	buf := make([]byte, 128<<10)
+	var pos int64
+	ok := true
+	for ok {
+		if avail := size.Load() - pos; avail > 0 {
+			n, err := rf.ReadAt(buf[:min(int64(len(buf)), avail)], pos)
+			if n > 0 {
+				pos += int64(n)
+				ok = write(buf[:n])
+			}
+			if err != nil && err != io.EOF {
+				ok = false
+			}
+			continue
+		}
+		if done.Load() && pos >= size.Load() {
+			break
+		}
+		select {
+		case <-notify:
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			ok = false
+		}
+	}
+	if !ok {
+		cancel() // detiene ffmpeg; el lector termina al cerrarse su salida
+	}
+	<-finish
+	return ok, rdErr
 }
 
 // GET /api/keyframe/{id}?t=: fotograma clave anterior a t. En la conversión por copia el vídeo solo puede
