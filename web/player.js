@@ -40,8 +40,18 @@ function openUI(kind) {
 
   const vol = parseFloat(localStorage.getItem('lvol') ?? '1');
   v.volume = isNaN(vol) ? 1 : vol;
-  v.addEventListener('waiting', () => ui.spin.hidden = false);
-  v.addEventListener('playing', () => { ui.spin.hidden = true; if (st) st.retries = 0; syncPP(); });
+  v.addEventListener('waiting', () => { ui.spin.hidden = false; if (st && st.kind === 'vod') st.waitAt = Date.now(); });
+  v.addEventListener('playing', () => {
+    ui.spin.hidden = true; if (st) st.retries = 0; syncPP();
+    // la tele, tras quedarse sin datos un momento, reanuda con el audio desfasado: un salto al mismo punto vuelve a
+    // sincronizarlo (lo mismo que avanzar con el mando)
+    if (st && st.kind === 'vod' && st.waitAt && st.mode === 'direct' && document.documentElement.classList.contains('tv') && Date.now() - st.waitAt > 1000 && v.currentTime > 2 && !st.resyncing) {
+      report(`${what()} reanudado tras ${((Date.now() - st.waitAt) / 1000).toFixed(1)} s sin datos; se resincroniza`);
+      st.resyncing = true; v.currentTime = v.currentTime + 0.04;
+      setTimeout(() => { if (st) st.resyncing = false; }, 3000);
+    }
+    if (st) st.waitAt = 0;
+  });
   v.addEventListener('canplay', () => ui.spin.hidden = true);
   v.addEventListener('pause', () => { syncPP(); if (st && st.kind === 'vod') saveProgress(); });
   v.addEventListener('play', syncPP);
@@ -260,7 +270,7 @@ async function vod(id, opts = {}) {
         stuck = 0; lastFix = Date.now();
         const t = cur();
         report(`${what()} atascado en ${Math.round(t)} s (modo ${st.mode}${st.tsDone ? ', conversión terminada' : ''}, estado ${v.readyState}); se retoma`);
-        st.mode === 'direct' ? (v.currentTime = Math.max(0, v.currentTime - 0.5)) : load(Math.max(0, t - 1));
+        load(Math.max(0, t - 1)); // recarga completa en el punto actual (un salto pequeño dejaba el audio desfasado en la tele)
         return;
       }
     } else { stuck = 0; lastT = -1; }

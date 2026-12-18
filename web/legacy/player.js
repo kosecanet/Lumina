@@ -67,11 +67,23 @@ var __async = (__this, __arguments, generator) => {
     }
     const vol = parseFloat((_a = localStorage.getItem("lvol")) != null ? _a : "1");
     v.volume = isNaN(vol) ? 1 : vol;
-    v.addEventListener("waiting", () => ui.spin.hidden = false);
+    v.addEventListener("waiting", () => {
+      ui.spin.hidden = false;
+      if (st && st.kind === "vod") st.waitAt = Date.now();
+    });
     v.addEventListener("playing", () => {
       ui.spin.hidden = true;
       if (st) st.retries = 0;
       syncPP();
+      if (st && st.kind === "vod" && st.waitAt && st.mode === "direct" && document.documentElement.classList.contains("tv") && Date.now() - st.waitAt > 1e3 && v.currentTime > 2 && !st.resyncing) {
+        report("".concat(what(), " reanudado tras ").concat(((Date.now() - st.waitAt) / 1e3).toFixed(1), " s sin datos; se resincroniza"));
+        st.resyncing = true;
+        v.currentTime = v.currentTime + 0.04;
+        setTimeout(() => {
+          if (st) st.resyncing = false;
+        }, 3e3);
+      }
+      if (st) st.waitAt = 0;
     });
     v.addEventListener("canplay", () => ui.spin.hidden = true);
     v.addEventListener("pause", () => {
@@ -496,7 +508,7 @@ var __async = (__this, __arguments, generator) => {
             lastFix = Date.now();
             const t = cur();
             report("".concat(what(), " atascado en ").concat(Math.round(t), " s (modo ").concat(st.mode).concat(st.tsDone ? ", conversi\xF3n terminada" : "", ", estado ").concat(v.readyState, "); se retoma"));
-            st.mode === "direct" ? v.currentTime = Math.max(0, v.currentTime - 0.5) : load(Math.max(0, t - 1));
+            load(Math.max(0, t - 1));
             return;
           }
         } else {
