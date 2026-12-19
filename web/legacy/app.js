@@ -1513,6 +1513,21 @@ var __async = (__this, __arguments, generator) => {
       ));
     });
   }
+  function copyText(t) {
+    const ok = () => toast("Registro copiado"), ko = () => toast("No se pudo copiar: \xE1brelo desde el ordenador o el m\xF3vil", true);
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(ok, ko);
+    const ta = el("textarea", { style: "position:fixed;opacity:0;top:0;left:0" });
+    ta.value = t;
+    document.body.append(ta);
+    ta.select();
+    let r = false;
+    try {
+      r = document.execCommand("copy");
+    } catch (e) {
+    }
+    ta.remove();
+    r ? ok() : ko();
+  }
   let dbgTimer = 0;
   function setDbg(body, tok) {
     return __async(this, null, function* () {
@@ -1625,9 +1640,7 @@ var __async = (__this, __arguments, generator) => {
             filt,
             auto,
             errs,
-            el("button", { class: "btn", onclick: () => {
-              navigator.clipboard && navigator.clipboard.writeText(pre.innerText).then(() => toast("Registro copiado"), () => toast("No se pudo copiar", true));
-            } }, "Copiar"),
+            el("button", { class: "btn", onclick: () => copyText(pre.innerText) }, "Copiar"),
             el("a", { class: "btn", href: "/api/system/debug/log", download: "lumina-registro.txt" }, "Descargar")
           ),
           pre

@@ -850,6 +850,14 @@ async function setSys(body, tok) {
 }
 
 /* ---------- depuración (solo administradores) ---------- */
+// copiar también sin HTTPS (navigator.clipboard solo existe en conexiones seguras)
+function copyText(t) {
+  const ok = () => toast('Registro copiado'), ko = () => toast('No se pudo copiar: ábrelo desde el ordenador o el móvil', true);
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(ok, ko);
+  const ta = el('textarea', { style: 'position:fixed;opacity:0;top:0;left:0' }); ta.value = t; document.body.append(ta); ta.select();
+  let r = false; try { r = document.execCommand('copy'); } catch { /* nada */ }
+  ta.remove(); r ? ok() : ko();
+}
 let dbgTimer = 0;
 async function setDbg(body, tok) {
   clearInterval(dbgTimer);
@@ -918,7 +926,7 @@ async function setDbg(body, tok) {
     el('div', { class: 'panel' }, el('h3', { text: 'Registro' }),
       el('p', { class: 'hint', text: 'Últimos mensajes del servidor y de los reproductores (líneas «cliente»). Las credenciales del proveedor se ocultan.' }),
       el('div', { class: 'dbgt' }, filt, auto, errs,
-        el('button', { class: 'btn', onclick: () => { navigator.clipboard && navigator.clipboard.writeText(pre.innerText).then(() => toast('Registro copiado'), () => toast('No se pudo copiar', true)); } }, 'Copiar'),
+        el('button', { class: 'btn', onclick: () => copyText(pre.innerText) }, 'Copiar'),
         el('a', { class: 'btn', href: '/api/system/debug/log', download: 'lumina-registro.txt' }, 'Descargar')),
       pre));
   await load();

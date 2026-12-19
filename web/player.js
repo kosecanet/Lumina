@@ -40,17 +40,9 @@ function openUI(kind) {
 
   const vol = parseFloat(localStorage.getItem('lvol') ?? '1');
   v.volume = isNaN(vol) ? 1 : vol;
-  v.addEventListener('waiting', () => { ui.spin.hidden = false; if (st && st.kind === 'vod') st.waitAt = Date.now(); });
+  v.addEventListener('waiting', () => ui.spin.hidden = false);
   v.addEventListener('playing', () => {
     ui.spin.hidden = true; if (st) st.retries = 0; syncPP();
-    // la tele, tras quedarse sin datos un momento, reanuda con el audio desfasado: un salto al mismo punto vuelve a
-    // sincronizarlo (lo mismo que avanzar con el mando)
-    if (st && st.kind === 'vod' && st.waitAt && st.mode === 'direct' && document.documentElement.classList.contains('tv') && Date.now() - st.waitAt > 1000 && v.currentTime > 2 && !st.resyncing) {
-      report(`${what()} reanudado tras ${((Date.now() - st.waitAt) / 1000).toFixed(1)} s sin datos; se resincroniza`);
-      st.resyncing = true; v.currentTime = v.currentTime + 0.04;
-      setTimeout(() => { if (st) st.resyncing = false; }, 3000);
-    }
-    if (st) st.waitAt = 0;
   });
   v.addEventListener('canplay', () => ui.spin.hidden = true);
   v.addEventListener('pause', () => { syncPP(); if (st && st.kind === 'vod') saveProgress(); });
@@ -336,7 +328,13 @@ function load(t) {
     applySub(); playV(v);
   };
   st.wait = null;
-  if (st.mode === 'direct') { v.src = '/stream/' + st.id + (t > 1 ? '#t=' + t.toFixed(1) : ''); st.startAt = 0; }  // #t=: el navegador pide directamente ese tramo
+  if (st.mode === 'direct') {
+    // #t=: el navegador pide directamente ese tramo. En la tele no: su reproductor arranca así con el audio desplazado;
+    // allí se abre desde el principio y se salta al cargar (como un salto con el mando, que sí queda sincronizado)
+    const tv = document.documentElement.classList.contains('tv');
+    v.src = '/stream/' + st.id + (t > 1 && !tv ? '#t=' + t.toFixed(1) : '');
+    st.startAt = tv && t > 1 ? t : 0;
+  }
   // copia del vídeo: se empieza en el fotograma clave anterior (si no, el audio queda desfasado)
   else if (st.mode === 'remux' && t > 1) { st.wait = t; v.pause(); v.removeAttribute('src'); api(`/api/keyframe/${st.id}?t=${t.toFixed(3)}`).then(r => go(typeof r.k === 'number' ? r.k : t), () => go(t)); return; }
   else return go(t);
