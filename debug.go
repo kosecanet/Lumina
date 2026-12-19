@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -430,4 +431,76 @@ func clientKind(ua string) string {
 		return "Safari"
 	}
 	return "navegador"
+}
+
+// ---------- vigilante de bloqueos ----------
+
+// watchdog comprueba cada 15 s que los cerrojos compartidos se pueden tomar. Si alguno sigue ocupado durante 2 minutos
+// seguidos, el servidor está bloqueado (no responde y tampoco escribe en el registro): guarda la traza de todas las
+// goroutines en bloqueo-<fecha>.txt dentro de la carpeta de datos y sale para que systemd lo vuelva a arrancar.
+var (
+	wdEvery, wdLimit = 15 * time.Second, 2 * time.Minute
+	wdExit           = os.Exit
+)
+
+func (a *App) watchdog() {
+	checks := []struct {
+		name string
+		try  func() bool
+	}{
+		{"datos (a.mu)", func() bool {
+			if a.mu.TryRLock() {
+				a.mu.RUnlock()
+				return true
+			}
+			return false
+		}},
+		{"directo (hub.mu)", func() bool {
+			if a.hub.mu.TryLock() {
+				a.hub.mu.Unlock()
+				return true
+			}
+			return false
+		}},
+		{"fichas (metaState.mu)", func() bool {
+			if metaState.mu.TryLock() {
+				metaState.mu.Unlock()
+				return true
+			}
+			return false
+		}},
+		{"registro (logs.mu)", func() bool {
+			if logs.mu.TryLock() {
+				logs.mu.Unlock()
+				return true
+			}
+			return false
+		}},
+	}
+	for {
+		time.Sleep(wdEvery)
+		for _, c := range checks {
+			deadline := time.Now().Add(wdLimit)
+			ok := false
+			for time.Now().Before(deadline) {
+				if c.try() {
+					ok = true
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			if ok {
+				continue
+			}
+			buf := make([]byte, 8<<20)
+			buf = buf[:runtime.Stack(buf, true)]
+			name := filepath.Join(a.dir, "bloqueo-"+time.Now().Format("20060102-150405")+".txt")
+			msg := fmt.Sprintf("Lumina %s: el cerrojo %s lleva 2 minutos ocupado; el servidor estaba bloqueado. Se reinicia.\n\n", version, c.name)
+			_ = os.WriteFile(name, append([]byte(msg), buf...), 0o600)
+			// directamente a stderr (journalctl): el registro propio podría ser lo bloqueado
+			fmt.Fprintf(os.Stderr, "%sTraza completa en %s\n", msg, name)
+			wdExit(2) // systemd (Restart=always) lo arranca de nuevo
+			return
+		}
+	}
 }
