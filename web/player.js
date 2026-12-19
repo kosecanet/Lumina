@@ -272,6 +272,7 @@ async function vod(id, opts = {}) {
     if (v.videoWidth > 0) { bt = 0; return; }
     if (++bt >= 3) { bt = 0; onVideoErr('imagen negra'); }
   }, 1000);
+  report(`${what()} reproducción (modo ${st.mode}${start > 1 ? ', desde ' + Math.round(start) + ' s' : ''})`);
   load(start);
   if (start > 10 && it.dur) { // aviso de reanudación con opción de empezar de nuevo
     ui.rs = el('button', { class: 'btn rsb', onclick: () => { ui.rs.remove(); seek(0); } }, icon('refresh'), 'Empezar desde el principio');
@@ -539,6 +540,7 @@ function liveWatchdog(tok) {
 async function tune(force, attempt = 0) {
   if (!st) return;
   const c = st.chan, tok = ++st.tok;
+  if (!st.retries && !attempt) report(`directo «${c.n}» (modo ${st.clean || 0})`);
   destroyMp(); hideMsg(); st.ui.spin.hidden = false; updateInfo();
   try { await post('/api/live/tune', { id: c.id, force }); }
   catch (e) {

@@ -523,6 +523,7 @@ var __async = (__this, __arguments, generator) => {
           onVideoErr("imagen negra");
         }
       }, 1e3);
+      report("".concat(what(), " reproducci\xF3n (modo ").concat(st.mode).concat(start > 1 ? ", desde " + Math.round(start) + " s" : "", ")"));
       load(start);
       if (start > 10 && it.dur) {
         ui.rs = el("button", { class: "btn rsb", onclick: () => {
@@ -942,6 +943,7 @@ var __async = (__this, __arguments, generator) => {
     return __async(this, null, function* () {
       if (!st) return;
       const c = st.chan, tok = ++st.tok;
+      if (!st.retries && !attempt) report("directo \xAB".concat(c.n, "\xBB (modo ").concat(st.clean || 0, ")"));
       destroyMp();
       hideMsg();
       st.ui.spin.hidden = false;

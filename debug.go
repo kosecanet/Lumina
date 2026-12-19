@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -36,6 +37,9 @@ type ringLog struct {
 	next  int
 	full  bool
 	part  []byte
+	f     *os.File // copia en disco (lumina.log): el registro sobrevive a reinicios y actualizaciones
+	fpath string
+	fsize int64
 }
 
 var logs = &ringLog{lines: make([]logLine, logKeep)}
@@ -72,11 +76,9 @@ func (l *ringLog) Write(p []byte) (int, error) {
 		if len(line) > 20 && line[4] == '/' && line[13] == ':' {
 			line = line[20:]
 		}
-		l.lines[l.next] = logLine{T: time.Now().UnixMilli(), Msg: redact(line)}
-		l.next = (l.next + 1) % logKeep
-		if l.next == 0 {
-			l.full = true
-		}
+		ll := logLine{T: time.Now().UnixMilli(), Msg: redact(line)}
+		l.push(ll)
+		l.persist(ll)
 	}
 	if len(l.part) > 8192 { // línea anómala sin salto
 		l.part = l.part[:0]
@@ -84,10 +86,81 @@ func (l *ringLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (l *ringLog) push(ll logLine) {
+	l.lines[l.next] = ll
+	l.next = (l.next + 1) % logKeep
+	if l.next == 0 {
+		l.full = true
+	}
+}
+
+const logFileMax = 4 << 20 // al llegar a 4 MB, lumina.log pasa a lumina.log.1
+
+func (l *ringLog) persist(ll logLine) {
+	if l.f == nil {
+		return
+	}
+	n, _ := fmt.Fprintf(l.f, "%s %s\n", time.UnixMilli(ll.T).Format("2006-01-02 15:04:05"), ll.Msg)
+	l.fsize += int64(n)
+	if l.fsize > logFileMax {
+		_ = l.f.Close()
+		_ = os.Rename(l.fpath, l.fpath+".1")
+		l.f, _ = os.OpenFile(l.fpath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		l.fsize = 0
+	}
+}
+
+// attachFile carga en memoria el final de lumina.log (lo anterior al reinicio) y a partir de ahora guarda ahí cada línea.
+func (l *ringLog) attachFile(path string) {
+	var old []logLine
+	if f, err := os.Open(path); err == nil {
+		if st, err := f.Stat(); err == nil && st.Size() > 512<<10 {
+			_, _ = f.Seek(-512<<10, io.SeekEnd)
+		}
+		b, _ := io.ReadAll(f)
+		_ = f.Close()
+		for _, ln := range strings.Split(string(b), "\n") {
+			if len(ln) < 20 {
+				continue
+			}
+			t, err := time.ParseInLocation("2006-01-02 15:04:05", ln[:19], time.Local)
+			if err != nil {
+				continue
+			}
+			old = append(old, logLine{T: t.UnixMilli(), Msg: ln[20:]})
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cur := l.tailLocked(0) // lo registrado durante el arranque, antes de abrir el archivo
+	if len(old) > logKeep-len(cur) {
+		old = old[len(old)-(logKeep-len(cur)):]
+	}
+	l.lines, l.next, l.full = make([]logLine, logKeep), 0, false
+	for _, ll := range append(old, cur...) {
+		l.push(ll)
+	}
+	if err != nil {
+		return
+	}
+	l.f, l.fpath = f, path
+	if st, err := f.Stat(); err == nil {
+		l.fsize = st.Size()
+	}
+	for _, ll := range cur {
+		l.persist(ll)
+	}
+}
+
 // tail devuelve las últimas n líneas en orden cronológico.
 func (l *ringLog) tail(n int) []logLine {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.tailLocked(n)
+}
+
+func (l *ringLog) tailLocked(n int) []logLine {
 	cnt := l.next
 	if l.full {
 		cnt = logKeep
