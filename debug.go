@@ -504,3 +504,31 @@ func (a *App) watchdog() {
 		}
 	}
 }
+
+// ffmpegVer devuelve la versión principal y secundaria de ffmpeg («ffmpeg version 6.1.1-…», «n7.0»); 0,0 si no se sabe
+// (compilaciones de git, «N-12345-g…»).
+func (a *App) ffmpegVer() (int, int) {
+	f := strings.Fields(a.ffmpegVersion())
+	if len(f) < 3 {
+		return 0, 0
+	}
+	v := strings.TrimPrefix(f[2], "n")
+	var ma, mi int
+	if n, _ := fmt.Sscanf(v, "%d.%d", &ma, &mi); n < 1 {
+		return 0, 0
+	}
+	return ma, mi
+}
+
+// readRateArgs limita la velocidad de lectura de ffmpeg (opción de entrada): -readrate existe desde ffmpeg 5 y
+// -readrate_initial_burst desde 6.1. Con versiones desconocidas no se añade nada.
+func (a *App) readRateArgs() []string {
+	ma, mi := a.ffmpegVer()
+	switch {
+	case ma > 6 || (ma == 6 && mi >= 1):
+		return []string{"-readrate", "1.5", "-readrate_initial_burst", "30"}
+	case ma >= 5:
+		return []string{"-readrate", "1.5"}
+	}
+	return nil
+}

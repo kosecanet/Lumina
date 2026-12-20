@@ -806,6 +806,8 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 		title = fmt.Sprintf("%s %dx%02d", it.Series, it.Season, it.Episode)
 	}
 	defer convStart(convInfo{ID: it.ID, Title: title, Mode: mode, User: who})()
+	// anotado por el servidor: aunque el reproductor no pueda enviar sus avisos, se ven los inicios y las recargas
+	log.Printf("conversión %s (%s) para %s [%s], desde %s s", title, mode, clientIP(r), clientKind(r.UserAgent()), r.URL.Query().Get("ss"))
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	input, label := it.Path, it.Path
@@ -856,6 +858,12 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 	ai, _ := strconv.Atoi(r.URL.Query().Get("a"))
 	if ai < 0 || ai > 63 {
 		ai = 0
+	}
+	if r.URL.Query().Get("f") == "ts" && !isCloud(it) {
+		// tele: la conversión va solo algo por delante de la reproducción (30 s de margen y luego 1,5×). Si va mucho más
+		// deprisa, el reproductor de la tele acumula minutos de vídeo, se le llena la memoria y se atasca.
+		// (La nube no: se guarda en un temporal y el envío ya va al ritmo del reproductor.)
+		args = append(args, a.readRateArgs()...)
 	}
 	args = append(args, "-fflags", "+genpts", "-i", input, "-map", "0:v:0", "-map", fmt.Sprintf("0:a:%d?", ai), "-sn", "-dn", "-map_chapters", "-1", "-map_metadata", "-1")
 	if enc {
