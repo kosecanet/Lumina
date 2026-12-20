@@ -464,12 +464,17 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 	for {
 		// Se reenvía en cuanto llegan datos (menor latencia de arranque), siempre en múltiplos de 188 bytes (paquetes TS)
 		var carry []byte
+		last := time.Now()
 		for {
 			b := make([]byte, 64<<10)
 			k := copy(b, carry)
 			n, rerr := resp.Body.Read(b[k:])
 			total := k + n
 			if n > 0 {
+				if gap := time.Since(last); gap > 3*time.Second { // para distinguir cortes del proveedor de cortes hacia el cliente
+					log.Printf("directo: canal %d: el proveedor no envió datos durante %.1fs", ls.id, gap.Seconds())
+				}
+				last = time.Now()
 				wd.Reset(25 * time.Second)
 				ls.bytes.Add(int64(n))
 				if emit := total - total%188; emit > 0 {
@@ -487,6 +492,7 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 		if ctx.Err() != nil || ls.subCount() == 0 {
 			break
 		}
+		log.Printf("directo: canal %d: el proveedor cortó la emisión; reconectando", ls.id)
 		now := time.Now()
 		keep := drops[:0]
 		for _, t := range drops {

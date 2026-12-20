@@ -40,9 +40,17 @@ function openUI(kind) {
 
   const vol = parseFloat(localStorage.getItem('lvol') ?? '1');
   v.volume = isNaN(vol) ? 1 : vol;
-  v.addEventListener('waiting', () => ui.spin.hidden = false);
+  v.addEventListener('waiting', () => { ui.spin.hidden = false; if (st && v.currentTime > 1) st.waitAt = Date.now(); });
   v.addEventListener('playing', () => {
     ui.spin.hidden = true; if (st) st.retries = 0; syncPP();
+    // parones: quedan en el registro con lo que había en el búfer (para saber si faltan datos o se atasca el reproductor)
+    if (st && st.waitAt) {
+      const d = (Date.now() - st.waitAt) / 1000; st.waitAt = 0;
+      if (d > 2.5) {
+        let ahead = 0; try { const b = v.buffered; if (b.length) ahead = b.end(b.length - 1) - v.currentTime; } catch { /* nada */ }
+        report(`${st.kind === 'live' ? `directo «${st.chan.n}» (modo ${st.clean || 0})` : `${what()} (modo ${st.mode})`} parado ${d.toFixed(1)} s esperando datos; búfer ${ahead.toFixed(1)} s`);
+      }
+    }
   });
   v.addEventListener('canplay', () => ui.spin.hidden = true);
   v.addEventListener('pause', () => { syncPP(); if (st && st.kind === 'vod') saveProgress(); });
@@ -533,7 +541,7 @@ function liveWatchdog(tok) {
     if (!st || st.kind !== 'live' || tok !== st.tok) return;
     const v = st.ui.v, t = v.currentTime;
     if (t !== lt || v.paused || !st.ui.msg.hidden) { if (t !== lt && !st.okAt) st.okAt = Date.now(); if (t !== lt && st.okAt && Date.now() - st.okAt > 20000) st.retries = 0; if (t !== lt && t > 3 && !st.saved) { st.saved = true; try { localStorage.setItem('lumina.livemode', String(st.clean || 0)); } catch { /* nada */ } } lt = t; lm = Date.now(); return; }
-    if (Date.now() - lm > 10000) { lm = Date.now(); st.okAt = 0; onLiveErr(tok); }
+    if (Date.now() - lm > 10000) { lm = Date.now(); st.okAt = 0; st.waitAt = 0; onLiveErr(tok); }
   }, 2000);
 }
 

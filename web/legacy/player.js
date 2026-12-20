@@ -67,11 +67,27 @@ var __async = (__this, __arguments, generator) => {
     }
     const vol = parseFloat((_a = localStorage.getItem("lvol")) != null ? _a : "1");
     v.volume = isNaN(vol) ? 1 : vol;
-    v.addEventListener("waiting", () => ui.spin.hidden = false);
+    v.addEventListener("waiting", () => {
+      ui.spin.hidden = false;
+      if (st && v.currentTime > 1) st.waitAt = Date.now();
+    });
     v.addEventListener("playing", () => {
       ui.spin.hidden = true;
       if (st) st.retries = 0;
       syncPP();
+      if (st && st.waitAt) {
+        const d = (Date.now() - st.waitAt) / 1e3;
+        st.waitAt = 0;
+        if (d > 2.5) {
+          let ahead = 0;
+          try {
+            const b = v.buffered;
+            if (b.length) ahead = b.end(b.length - 1) - v.currentTime;
+          } catch (e) {
+          }
+          report("".concat(st.kind === "live" ? "directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ")") : "".concat(what(), " (modo ").concat(st.mode, ")"), " parado ").concat(d.toFixed(1), " s esperando datos; b\xFAfer ").concat(ahead.toFixed(1), " s"));
+        }
+      }
     });
     v.addEventListener("canplay", () => ui.spin.hidden = true);
     v.addEventListener("pause", () => {
@@ -935,6 +951,7 @@ var __async = (__this, __arguments, generator) => {
       if (Date.now() - lm > 1e4) {
         lm = Date.now();
         st.okAt = 0;
+        st.waitAt = 0;
         onLiveErr(tok);
       }
     }, 2e3);
