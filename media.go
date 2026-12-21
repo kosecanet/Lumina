@@ -1463,21 +1463,21 @@ func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 		u := a.loginAccount(in.User, in.Password)
 		if u == nil {
 			loginFailed(ip)
-			log.Printf("intento de acceso fallido desde %s", r.RemoteAddr)
+			log.Printf("intento de acceso fallido desde %s", ip)
 			jsonErr(w, 401, "usuario o contraseña incorrectos")
 			return
 		}
-		setSessionCookie(w, a.newSession(u.ID))
+		setSessionCookie(w, r, a.newSession(u.ID))
 		writeJSON(w, r, map[string]any{"ok": true})
 		return
 	}
 	if a.pass == "" || subtle.ConstantTimeCompare([]byte(in.Password), []byte(a.pass)) != 1 {
 		loginFailed(ip)
-		log.Printf("intento de acceso fallido desde %s", r.RemoteAddr)
+		log.Printf("intento de acceso fallido desde %s", ip)
 		jsonErr(w, 401, "contraseña incorrecta")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "lum", Value: a.token, Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: "lum", Value: a.token, Path: "/", HttpOnly: true, Secure: viaHTTPS(r),
 		SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600})
 	writeJSON(w, r, map[string]any{"ok": true})
 }

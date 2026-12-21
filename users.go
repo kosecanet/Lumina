@@ -139,8 +139,9 @@ func (a *App) sessionUser(r *http.Request) *User {
 	return nil
 }
 
-func setSessionCookie(w http.ResponseWriter, val string) {
-	http.SetCookie(w, &http.Cookie{Name: "lum", Value: val, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL.Seconds())})
+func setSessionCookie(w http.ResponseWriter, r *http.Request, val string) {
+	// Secure con https: la cookie nunca viaja sin cifrar
+	http.SetCookie(w, &http.Cookie{Name: "lum", Value: val, Path: "/", HttpOnly: true, Secure: viaHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL.Seconds())})
 }
 
 // ---------- permisos por ruta ----------
@@ -266,9 +267,31 @@ func (a *App) loginAccount(name, pass string) *User {
 	return nil
 }
 
+// clientIP devuelve la IP del aparato. Detrás de un proxy en el mismo servidor (Apache/nginx de ISPConfig, Caddy) la
+// conexión viene de 127.0.0.1 y la IP real va en X-Forwarded-For; esa cabecera solo se cree si la conexión es local,
+// porque desde fuera cualquiera podría inventársela.
 func clientIP(r *http.Request) string {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if p := net.ParseIP(ip); p != nil && p.IsLoopback() {
+		if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
+			parts := strings.Split(xf, ",")
+			if real := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(real) != nil { // la última la añade nuestro proxy
+				return real
+			}
+		}
+	}
 	return ip
+}
+
+// viaHTTPS indica si el aparato se conecta por https a través del proxy.
+func viaHTTPS(r *http.Request) bool {
+	return r.TLS != nil || (strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") && isLocal(r))
+}
+
+func isLocal(r *http.Request) bool {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	p := net.ParseIP(ip)
+	return p != nil && p.IsLoopback()
 }
 
 // ---------- gestión de usuarios (solo administradores) ----------
@@ -383,7 +406,7 @@ func (a *App) hUserCreate(w http.ResponseWriter, r *http.Request) {
 	a.saveConfigLocked()
 	a.mu.Unlock()
 	if first { // quien activa las cuentas no debe quedarse fuera
-		setSessionCookie(w, a.newSession(u.ID))
+		setSessionCookie(w, r, a.newSession(u.ID))
 	}
 	log.Printf("cuenta creada: %s (admin=%v)", u.Name, u.Admin)
 	writeJSON(w, r, map[string]any{"ok": true, "id": u.ID})
@@ -436,7 +459,7 @@ func (a *App) hUserUpdate(w http.ResponseWriter, r *http.Request) {
 	// para no echar a quien acaba de cambiarla (aquí ya se tiene a.mu: se firma sin volver a tomarlo)
 	if me := userFrom(r); in.Password != "" && me != nil && me.ID == id && a.cfg.Secret != "" {
 		exp := time.Now().Add(sessionTTL).Unix()
-		setSessionCookie(w, "s2."+id+"."+strconv.FormatInt(exp, 10)+"."+signWith([]byte(a.cfg.Secret), id, exp, u.Hash))
+		setSessionCookie(w, r, "s2."+id+"."+strconv.FormatInt(exp, 10)+"."+signWith([]byte(a.cfg.Secret), id, exp, u.Hash))
 	}
 	writeJSON(w, r, map[string]any{"ok": true})
 }

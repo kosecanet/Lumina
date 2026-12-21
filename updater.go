@@ -452,9 +452,9 @@ func (a *App) updateAllowed(r *http.Request) bool {
 	if a.pass != "" || a.accounts() {
 		return true // ya pasó por la autenticación (y las cuentas limitan esto a administradores)
 	}
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	p := net.ParseIP(ip)
-	return p != nil && p.IsLoopback()
+	// la IP real (detrás de un proxy local la conexión siempre parece venir de 127.0.0.1)
+	p := net.ParseIP(clientIP(r))
+	return p != nil && p.IsLoopback() && r.Header.Get("X-Forwarded-For") == ""
 }
 
 func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
