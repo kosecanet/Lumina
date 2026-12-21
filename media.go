@@ -860,7 +860,7 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 		ai = 0
 	}
 	if r.URL.Query().Get("f") == "ts" && !isCloud(it) {
-		// tele: la conversión va solo algo por delante de la reproducción (30 s de margen y luego 1,5×). Si va mucho más
+		// tele: la conversión va solo algo por delante de la reproducción (30 s de margen y luego al ritmo de la reproducción). Si va mucho más
 		// deprisa, el reproductor de la tele acumula minutos de vídeo, se le llena la memoria y se atasca.
 		// (La nube no: se guarda en un temporal y el envío ya va al ritmo del reproductor.)
 		args = append(args, a.readRateArgs()...)

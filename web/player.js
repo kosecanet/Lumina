@@ -380,6 +380,13 @@ function tick() {
   if (st.it.next) st.ui.nextb.hidden = !(d && d - c < 30);
   // fin del flujo MPEG-TS: el reproductor MSE no dispara «ended» en este modo
   if (st.tsDone && !st.ended && d && c > d - 4 && v.buffered.length && v.buffered.end(v.buffered.length - 1) - v.currentTime < 0.6) { st.ended = true; onEnded(); }
+  // la conexión de la conversión se cortó antes del final: se retoma antes de que se acabe lo que hay en el búfer
+  // (en vez de quedarse parado y esperar al vigilante)
+  else if (st.tsDone && !st.ended && d && c < d - 20 && st.wait == null && v.buffered.length && v.buffered.end(v.buffered.length - 1) - v.currentTime < 3 && Date.now() - (st.tsFix || 0) > 15000) {
+    st.tsFix = Date.now();
+    report(`${what()} la conversión se cortó en ${Math.round(c)} s (modo ${st.mode}); se retoma sin parar`);
+    load(c);
+  }
 }
 
 function onVideoErr(why) {

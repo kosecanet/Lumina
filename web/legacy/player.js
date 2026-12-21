@@ -691,6 +691,10 @@ var __async = (__this, __arguments, generator) => {
     if (st.tsDone && !st.ended && d && c > d - 4 && v.buffered.length && v.buffered.end(v.buffered.length - 1) - v.currentTime < 0.6) {
       st.ended = true;
       onEnded();
+    } else if (st.tsDone && !st.ended && d && c < d - 20 && st.wait == null && v.buffered.length && v.buffered.end(v.buffered.length - 1) - v.currentTime < 3 && Date.now() - (st.tsFix || 0) > 15e3) {
+      st.tsFix = Date.now();
+      report("".concat(what(), " la conversi\xF3n se cort\xF3 en ").concat(Math.round(c), " s (modo ").concat(st.mode, "); se retoma sin parar"));
+      load(c);
     }
   }
   function onVideoErr(why) {

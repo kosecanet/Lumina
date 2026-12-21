@@ -544,9 +544,11 @@ func (a *App) readRateArgs() []string {
 	ma, mi := a.ffmpegVer()
 	switch {
 	case ma > 6 || (ma == 6 && mi >= 1):
-		return []string{"-readrate", "1.5", "-readrate_initial_burst", "30"}
+		// 30 s de margen y después al ritmo de la reproducción: la tele nunca acumula más de ~30 s (con 1,5× llegaba a
+		// varios minutos, se le llenaba la memoria y cortaba la conexión)
+		return []string{"-readrate", "1", "-readrate_initial_burst", "30"}
 	case ma >= 5:
-		return []string{"-readrate", "1.5"}
+		return []string{"-readrate", "1.1"} // sin margen inicial: algo más rápido que la reproducción para ir cogiendo ventaja
 	}
 	return nil
 }
