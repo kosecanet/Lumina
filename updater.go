@@ -73,13 +73,9 @@ func (u *Updater) repo() string {
 	if r := strings.TrimSpace(os.Getenv("LUMINA_REPO")); r != "" {
 		return r
 	}
-	u.a.mu.RLock()
-	r := u.a.cfg.Update.Repo
-	u.a.mu.RUnlock()
-	if r == "" {
-		r = defaultRepo
-	}
-	return strings.TrimSpace(r)
+	// el repositorio ya no se cambia desde la web: quien entrara como administrador podría apuntarlo a otro repositorio
+	// y hacer que el servidor instalara un programa suyo. Para usar otro hay que fijar LUMINA_REPO en el servidor.
+	return defaultRepo
 }
 
 // startExe: ruta del ejecutable fijada al arrancar. Tras instalar una actualización el binario en marcha pasa a llamarse
@@ -484,12 +480,12 @@ func (a *App) hUpdateCfg(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := strings.TrimSpace(in.Repo)
 	repo = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://github.com/"), "http://github.com/"), ".git")
-	if repo != "" && (strings.Count(repo, "/") != 1 || strings.ContainsAny(repo, " ?#\\")) {
-		jsonErr(w, 400, "usa el formato usuario/repositorio")
+	if repo != "" && !strings.EqualFold(repo, a.upd.repo()) {
+		jsonErr(w, 400, "por seguridad, el repositorio de actualizaciones solo se cambia en el servidor (variable LUMINA_REPO)")
 		return
 	}
 	a.mu.Lock()
-	a.cfg.Update = UpdCfg{Repo: repo, Auto: in.Auto && a.updateAllowed(r), Pre: in.Pre}
+	a.cfg.Update = UpdCfg{Auto: in.Auto && a.updateAllowed(r), Pre: in.Pre}
 	a.mu.Unlock()
 	a.saveConfig()
 	a.upd.mu.Lock()

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -978,7 +980,8 @@ var logoClient = &http.Client{
 			Timeout: 6 * time.Second,
 			Control: func(network, address string, _ syscall.RawConn) error {
 				host, _, _ := net.SplitHostPort(address)
-				if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+				// los datos del proveedor no deben poder hacer que el servidor pida cosas a la red local (router, NAS…)
+				if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsPrivate()) {
 					return errors.New("destino no permitido")
 				}
 				return nil
@@ -1069,4 +1072,37 @@ func (a *App) fetchLogo(icon, dst string) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// serveRemoteImage sirve una carátula de la nube a través del servidor (con caché en disco) en vez de redirigir al
+// aparato a la web del proveedor: así el proveedor no ve la IP ni el aparato de quien navega, y no hay mezcla http/https.
+func (a *App) serveRemoteImage(w http.ResponseWriter, r *http.Request, src string) {
+	h := sha256.Sum256([]byte(src))
+	dir := filepath.Join(a.dir, "covers")
+	_ = os.MkdirAll(dir, 0o755)
+	dst := filepath.Join(dir, hex.EncodeToString(h[:12]))
+	if _, err := os.Stat(dst); err != nil {
+		if err := a.fetchLogo(src, dst); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	f, err := os.Open(dst)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := f.Read(head)
+	_, _ = f.Seek(0, 0)
+	ct := http.DetectContentType(head[:n])
+	if strings.Contains(string(head[:n]), "<svg") {
+		ct = "image/svg+xml"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "private, max-age=604800")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	st, _ := f.Stat()
+	http.ServeContent(w, r, "", st.ModTime(), f)
 }

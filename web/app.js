@@ -791,7 +791,7 @@ function updPanel() {
     toast('No se ha podido confirmar el reinicio; recarga la página', true);
   }
   function draw() {
-    const repo = el('input', { class: 'inp', value: u.repo || '', placeholder: 'usuario/repositorio', 'aria-label': 'Repositorio de GitHub' });
+    const repo = el('input', { class: 'inp', value: u.repo || '', readonly: true, title: 'Por seguridad solo se cambia en el servidor (variable LUMINA_REPO)', 'aria-label': 'Repositorio de GitHub' });
     const auto = el('input', { type: 'checkbox' }); auto.checked = !!u.auto;
     const pre = el('input', { type: 'checkbox' }); pre.checked = !!u.pre;
     const saveCfg = async () => { try { u = await post('/api/update/config', { repo: repo.value, auto: auto.checked, pre: pre.checked }); toast('Guardado'); draw(); } catch (e) { toast(e.message, true); } };

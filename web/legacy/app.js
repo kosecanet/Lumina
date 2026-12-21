@@ -1400,7 +1400,7 @@ var __async = (__this, __arguments, generator) => {
       });
     }
     function draw() {
-      const repo = el("input", { class: "inp", value: u.repo || "", placeholder: "usuario/repositorio", "aria-label": "Repositorio de GitHub" });
+      const repo = el("input", { class: "inp", value: u.repo || "", readonly: true, title: "Por seguridad solo se cambia en el servidor (variable LUMINA_REPO)", "aria-label": "Repositorio de GitHub" });
       const auto = el("input", { type: "checkbox" });
       auto.checked = !!u.auto;
       const pre = el("input", { type: "checkbox" });

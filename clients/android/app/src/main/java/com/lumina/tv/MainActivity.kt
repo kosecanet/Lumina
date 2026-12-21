@@ -62,7 +62,8 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            allowFileAccess = false
             // "LumTV" activa el modo mando (foco, teclas) en la web
             userAgentString = userAgentString + if (isTv) " LumTV" else " LumApp"
         }
@@ -73,6 +74,14 @@ class MainActivity : Activity() {
             @JavascriptInterface fun immersive(on: Boolean) { runOnUiThread { playing = on; applySystemBars() } }
         }, "LuminaApp")
         web.webViewClient = object : WebViewClient() {
+            // dentro de la app solo se abre el servidor de Lumina; cualquier otro enlace va al navegador del sistema
+            // (así ninguna web ajena se carga con el puente «LuminaApp» ni con la sesión de la app)
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val srv = android.net.Uri.parse(prefs.getString("server", "") ?: "")
+                if (r.url.host == srv.host && r.url.port == srv.port) return false
+                try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, r.url)) } catch (_: Exception) {}
+                return true
+            }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
                 if (r.isForMainFrame) showSetup("No se pudo conectar con el servidor (${if (android.os.Build.VERSION.SDK_INT >= 23) e.description else e.errorCode}). Revisa la dirección.")
             }

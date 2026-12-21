@@ -95,7 +95,10 @@ func (l *ringLog) push(ll logLine) {
 	}
 }
 
-const logFileMax = 4 << 20 // al llegar a 4 MB, lumina.log pasa a lumina.log.1
+const (
+	logFileMax  = 4 << 20 // al llegar a 4 MB, lumina.log pasa a lumina.log.1
+	logKeepDays = 30
+)
 
 func (l *ringLog) persist(ll logLine) {
 	if l.f == nil {
@@ -131,7 +134,22 @@ func (l *ringLog) attachFile(path string) {
 			old = append(old, logLine{T: t.UnixMilli(), Msg: ln[20:]})
 		}
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// privacidad: el registro guarda IP, aparatos y qué se ha visto; no se conserva más de logKeepDays días
+	cut := time.Now().AddDate(0, 0, -logKeepDays).UnixMilli()
+	k := 0
+	for k < len(old) && old[k].T < cut {
+		k++
+	}
+	old = old[k:]
+	if st, err := os.Stat(path + ".1"); err == nil && time.Since(st.ModTime()) > logKeepDays*24*time.Hour {
+		_ = os.Remove(path + ".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // se reescribe solo con lo que se conserva
+	if err == nil {
+		for _, ll := range old {
+			fmt.Fprintf(f, "%s %s\n", time.UnixMilli(ll.T).Format("2006-01-02 15:04:05"), ll.Msg)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cur := l.tailLocked(0) // lo registrado durante el arranque, antes de abrir el archivo

@@ -1167,8 +1167,7 @@ func (a *App) hThumb(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if strings.HasPrefix(id, "x") { // carátula de una serie de la nube
 		if u := cloudCover(id); u != "" {
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			http.Redirect(w, r, u, http.StatusFound)
+			a.serveRemoteImage(w, r, u)
 			return
 		}
 		http.NotFound(w, r)
@@ -1181,8 +1180,7 @@ func (a *App) hThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	if isCloud(it) {
 		if u := it.Art; u != "" {
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			http.Redirect(w, r, u, http.StatusFound)
+			a.serveRemoteImage(w, r, u)
 			return
 		}
 		http.NotFound(w, r)
@@ -1458,7 +1456,7 @@ func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 	_ = readJSON(r, &in)
 	ip := clientIP(r)
 	if !loginAllowed(ip) {
-		jsonErr(w, 429, "demasiados intentos; espera un minuto")
+		jsonErr(w, 429, "demasiados intentos fallidos; espera un rato antes de volver a probar")
 		return
 	}
 	if a.accounts() {
@@ -1562,11 +1560,22 @@ var (
 func loginAllowed(ip string) bool {
 	loginMu.Lock()
 	defer loginMu.Unlock()
-	cut := time.Now().Add(-time.Minute)
+	now := time.Now()
+	if len(loginFail) > 2000 { // muchas IP distintas: se descartan las que ya no tienen fallos recientes
+		for k, l := range loginFail {
+			if len(l) == 0 || now.Sub(l[len(l)-1]) > time.Hour {
+				delete(loginFail, k)
+			}
+		}
+	}
 	l := loginFail[ip][:0]
+	min := 0
 	for _, t := range loginFail[ip] {
-		if t.After(cut) {
+		if now.Sub(t) < time.Hour {
 			l = append(l, t)
+			if now.Sub(t) < time.Minute {
+				min++
+			}
 		}
 	}
 	if len(l) == 0 {
@@ -1574,7 +1583,7 @@ func loginAllowed(ip string) bool {
 	} else {
 		loginFail[ip] = l
 	}
-	return len(l) < 8
+	return min < 8 && len(l) < 30 // como mucho 8 fallos por minuto y 30 por hora desde una misma IP
 }
 
 func loginFailed(ip string) {

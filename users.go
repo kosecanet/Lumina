@@ -90,21 +90,35 @@ func (a *App) secret() []byte {
 	return []byte(a.cfg.Secret)
 }
 
+// sign firma la sesión con el usuario, la caducidad y el hash actual de su contraseña: al cambiar la contraseña,
+// todas las sesiones abiertas con la anterior (otros aparatos, una cookie robada) dejan de valer.
 func (a *App) sign(uid string, exp int64) string {
-	m := hmac.New(sha256.New, a.secret())
-	m.Write([]byte(uid + "." + strconv.FormatInt(exp, 10)))
+	pw := ""
+	a.mu.RLock()
+	for _, u := range a.cfg.Users {
+		if u.ID == uid {
+			pw = u.Hash
+		}
+	}
+	a.mu.RUnlock()
+	return signWith(a.secret(), uid, exp, pw)
+}
+
+func signWith(secret []byte, uid string, exp int64, pwHash string) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("s2." + uid + "." + strconv.FormatInt(exp, 10) + "." + pwHash))
 	return hex.EncodeToString(m.Sum(nil))
 }
 
 func (a *App) newSession(uid string) string {
 	exp := time.Now().Add(sessionTTL).Unix()
-	return "s1." + uid + "." + strconv.FormatInt(exp, 10) + "." + a.sign(uid, exp)
+	return "s2." + uid + "." + strconv.FormatInt(exp, 10) + "." + a.sign(uid, exp)
 }
 
 // sessionUser devuelve el usuario de la sesión (cookie "lum" o cabecera Bearer) o nil.
 func (a *App) sessionUser(r *http.Request) *User {
 	p := strings.Split(reqToken(r), ".")
-	if len(p) != 4 || p[0] != "s1" {
+	if len(p) != 4 || p[0] != "s2" {
 		return nil
 	}
 	exp, err := strconv.ParseInt(p[2], 10, 64)
@@ -230,10 +244,17 @@ func (a *App) loginAccount(name, pass string) *User {
 	a.mu.RLock()
 	users := append([]User(nil), a.cfg.Users...)
 	a.mu.RUnlock()
+	found := false
 	for i := range users {
-		if strings.ToLower(users[i].Name) == name && users[i].checkPass(pass) {
-			return &users[i]
+		if strings.ToLower(users[i].Name) == name {
+			found = true
+			if users[i].checkPass(pass) {
+				return &users[i]
+			}
 		}
+	}
+	if !found { // mismo coste que una comprobación real: el tiempo de respuesta no delata qué usuarios existen
+		hashPass(pass, "lumina-sin-usuario")
 	}
 	if a.pass != "" && (name == "admin" || name == "") && subtle.ConstantTimeCompare([]byte(pass), []byte(a.pass)) == 1 {
 		for i := range users {
@@ -304,8 +325,8 @@ func (in *userIn) clean() error {
 	if n := utf8.RuneCountInString(in.Name); n < 2 || n > 24 {
 		return errors.New("el nombre debe tener entre 2 y 24 caracteres")
 	}
-	if in.Password != "" && utf8.RuneCountInString(in.Password) < 6 {
-		return errors.New("la contraseña debe tener al menos 6 caracteres")
+	if in.Password != "" && utf8.RuneCountInString(in.Password) < 8 {
+		return errors.New("la contraseña debe tener al menos 8 caracteres")
 	}
 	if in.Color < 0 || in.Color > 5 {
 		in.Color = 0
@@ -336,7 +357,7 @@ func (a *App) hUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Password == "" {
-		jsonErr(w, 400, "escribe una contraseña (mínimo 6 caracteres)")
+		jsonErr(w, 400, "escribe una contraseña (mínimo 8 caracteres)")
 		return
 	}
 	a.mu.Lock()
@@ -411,6 +432,12 @@ func (a *App) hUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.saveConfigLocked()
+	// al cambiar la contraseña se cierran las demás sesiones de esa cuenta; si es la propia, se renueva la cookie
+	// para no echar a quien acaba de cambiarla (aquí ya se tiene a.mu: se firma sin volver a tomarlo)
+	if me := userFrom(r); in.Password != "" && me != nil && me.ID == id && a.cfg.Secret != "" {
+		exp := time.Now().Add(sessionTTL).Unix()
+		setSessionCookie(w, "s2."+id+"."+strconv.FormatInt(exp, 10)+"."+signWith([]byte(a.cfg.Secret), id, exp, u.Hash))
+	}
 	writeJSON(w, r, map[string]any{"ok": true})
 }
 
