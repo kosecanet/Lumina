@@ -238,13 +238,28 @@ var __async = (__this, __arguments, generator) => {
   window.L = { el, icon, api, post, toast, modal, fmtT, fmtDur, clock, initials, grad, sleep, S, $, refresh: () => route(true) };
   const cardHref = (c) => (c.t === "s" ? "#/series/" : "#/title/") + c.id;
   const thumbUrl = (c, w) => "/api/thumb/".concat(c.th, "?") + (c.sa ? "s=1&" : "") + (w ? "w=" + w : "");
-  function lazyImg(src, im, cls) {
-    const img = el("img", { alt: "", loading: "lazy", decoding: "async", src });
+  const isTv = () => document.documentElement.classList.contains("tv");
+  const imgIO = new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    let c = e.target.closest(".card") || e.target;
+    for (let i = 0; c && i < 4; i++, c = c.nextElementSibling) {
+      const im = c.dataset && c.dataset.lz ? c : c.querySelector && c.querySelector("img[data-lz]");
+      if (im) {
+        im.src = im.dataset.lz;
+        im.removeAttribute("data-lz");
+        imgIO.unobserve(im);
+      }
+    }
+  }), { rootMargin: "300px" });
+  function lazyImg(src, im) {
+    const tv = isTv();
+    const img = el("img", tv ? { alt: "", decoding: "async", "data-lz": src } : { alt: "", loading: "lazy", decoding: "async", src });
     img.onload = () => img.classList.add("ld");
     img.onerror = () => {
       img.remove();
       im.classList.add("noimg");
     };
+    if (tv) imgIO.observe(img);
     return img;
   }
   function card(c) {
@@ -446,7 +461,20 @@ var __async = (__this, __arguments, generator) => {
         img.remove();
         s.style.cssText = grad(c.ti) + ";background:var(--g)";
       };
-      img.onload = () => img.classList.toggle("lo", img.naturalWidth > 0 && img.naturalWidth < 1e3 && !img.src.includes("image.tmdb.org"));
+      img.onload = () => {
+        const lo = img.naturalWidth > 0 && img.naturalWidth < 1e3 && !img.src.includes("image.tmdb.org");
+        if (lo && isTv()) {
+          if (img.src.startsWith("data:")) return;
+          try {
+            const cv = el("canvas", { width: 48, height: 27 });
+            cv.getContext("2d").drawImage(img, 0, 0, 48, 27);
+            img.src = cv.toDataURL();
+          } catch (e) {
+          }
+          return;
+        }
+        img.classList.toggle("lo", lo);
+      };
       return s;
     });
     if (tmdb) items.reduce((p, c, i) => p.then(() => {
@@ -471,6 +499,7 @@ var __async = (__this, __arguments, generator) => {
     } }));
     const box = el("div", { class: "hero" }, slides, items.length > 1 ? el("div", { class: "dots" }, dots) : null);
     function show(i) {
+      const f = document.activeElement, had = f && slides[cur].contains(f) ? [...slides[cur].querySelectorAll(".btn")].indexOf(f) : -1;
       cur = i;
       slides.forEach((s, k) => {
         const on = k === i;
@@ -479,11 +508,15 @@ var __async = (__this, __arguments, generator) => {
         s.setAttribute("aria-hidden", on ? "false" : "true");
       });
       dots.forEach((d, k) => d.classList.toggle("on", k === i));
+      if (had >= 0) {
+        const b = slides[i].querySelectorAll(".btn")[had];
+        if (b) b.focus({ preventScroll: true });
+      }
     }
     function restart() {
       clearInterval(heroTimer);
       if (items.length > 1) heroTimer = setInterval(() => {
-        if (!document.hidden && !box.matches(":hover")) show((cur + 1) % items.length);
+        if (!document.hidden && !Player.isOpen() && scrollY < innerHeight / 2 && (isTv() || !box.matches(":hover"))) show((cur + 1) % items.length);
       }, 9e3);
     }
     show(0);
@@ -504,11 +537,23 @@ var __async = (__this, __arguments, generator) => {
           rows.append(row("TV en directo", d.live.map((c) => liveCard(c, d.live)), "#/live"));
         }
       };
-      for (const r of d.rows) {
+      const addRow = (r) => {
         if (r.key !== "continue") addLive();
         rows.append(row(r.title, r.cards.map(card), r.link));
-      }
-      addLive();
+      };
+      const now = isTv() ? 3 : d.rows.length;
+      d.rows.slice(0, now).forEach(addRow);
+      const rest = d.rows.slice(now);
+      if (!rest.length) addLive();
+      const more = () => {
+        if (tok !== navToken) return;
+        const r = rest.shift();
+        if (r) {
+          addRow(r);
+          setTimeout(more, 16);
+        } else addLive();
+      };
+      if (rest.length) setTimeout(more, 60);
       if (!rows.children.length) rows.append(el("div", { class: "empty" }, el("h1", { text: "Todav\xEDa no hay contenido" }), el("p", { text: "Si acabas de a\xF1adir una biblioteca, el escaneo puede tardar unos segundos." }), el("a", { class: "btn", href: "#/settings/bib", text: "Ver bibliotecas" })));
       mount(tok, page);
     });

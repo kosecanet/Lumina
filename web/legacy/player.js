@@ -109,6 +109,7 @@ var __async = (__this, __arguments, generator) => {
       if (e.target === v) toggleFS();
     });
     document.addEventListener("keydown", onKey, true);
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     root.replaceChildren(ui.wrap);
     root.hidden = false;
     document.body.classList.add("noscroll");
@@ -172,6 +173,7 @@ var __async = (__this, __arguments, generator) => {
     });
     return [ui.mute, ui.vol];
   }
+  const isTvUI = () => document.documentElement.classList.contains("tv");
   function onKey(e) {
     if (!st || !$("#modal").hidden) return;
     if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
@@ -230,6 +232,7 @@ var __async = (__this, __arguments, generator) => {
         break;
       case "ArrowUp":
         if (live2) zap(1);
+        else if (isTvUI()) toggleMenu();
         else {
           v.muted = false;
           v.volume = Math.min(1, v.volume + 0.05);
@@ -237,6 +240,7 @@ var __async = (__this, __arguments, generator) => {
         break;
       case "ArrowDown":
         if (live2) zap(-1);
+        else if (isTvUI()) toggleMenu();
         else v.volume = Math.max(0, v.volume - 0.05);
         break;
       case "PageUp":
@@ -403,7 +407,7 @@ var __async = (__this, __arguments, generator) => {
       let drag = false;
       const ratio = (e) => {
         const r = ui.skb.getBoundingClientRect();
-        return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+        return Math.min(1, Math.max(0, ((window.LuminaClientX ? LuminaClientX(e.clientX) : e.clientX) - r.left) / r.width));
       };
       const paint = (r) => {
         ui.cu.style.width = r * 100 + "%";

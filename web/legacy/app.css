@@ -10,7 +10,7 @@
   --ok:#3ecf8e;
   --bad:#ff5c6c;
   --live:#ff4d5e;
-  --pad:60px;
+  --pad:51px;
   --r:8px;
   --ease:cubic-bezier(.2,.7,.2,1);
 }
@@ -202,7 +202,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 34px 0 0 77px;
+  margin: 34px 0 0 64px;
   font-weight: 800;
   font-size: 1.5rem;
 }
@@ -223,7 +223,7 @@ svg {
   border-radius: 9px;
 }
 .who h1 {
-  margin-top: 78px;
+  margin-top: 65px;
   font-size: 54px;
   font-weight: 400;
   letter-spacing: .2px;
@@ -238,8 +238,8 @@ svg {
 }
 .who .row {
   display: flex;
-  gap: 61px;
-  margin: 60px 0 40px;
+  gap: 51px;
+  margin: 50px 0 40px;
   flex-wrap: wrap;
   justify-content: center;
   padding: 0 16px;
@@ -388,7 +388,7 @@ main {
 .hero {
   position: relative;
   margin-left: calc(var(--rail)*-1);
-  height: 553px;
+  height: 461px;
   min-height: 400px;
   margin-bottom: -60px;
   overflow: hidden;
@@ -645,7 +645,7 @@ main {
 }
 .card {
   flex: 0 0 auto;
-  width: 261px;
+  width: 218px;
   scroll-snap-align: start;
   position: relative;
   border-radius: var(--r);
@@ -782,7 +782,7 @@ main {
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
   gap: 26px 16px;
   padding: 8px var(--pad) 70px;
 }
@@ -849,7 +849,7 @@ select.inp {
 .det {
   position: relative;
   margin-left: calc(var(--rail)*-1);
-  min-height: 639px;
+  min-height: 533px;
   display: flex;
   align-items: flex-end;
   overflow: hidden;
@@ -1939,7 +1939,7 @@ select.inp {
   gap: 14px;
 }
 .skel .b div {
-  flex: 0 0 261px;
+  flex: 0 0 218px;
   height:0;padding-top:56.25%;
 }
 @media (max-height: 520px) and (min-width: 721px) {
@@ -2064,7 +2064,137 @@ select.inp {
   }
 }
 html.tv {
-  zoom: 1.25;
+  --pad:44px;
+}
+html.tv::-webkit-scrollbar {
+  display: none;
+}
+html.tv body {
+  font-size: 16px;
+  min-height: 720px;
+}
+html.tv .hero {
+  height: 450px;
+  min-height: 0;
+}
+html.tv .hc {
+  bottom: 104px;
+  max-width: 600px;
+}
+html.tv .hc h1 {
+  font-size: 50px;
+}
+html.tv .dots {
+  bottom: 88px;
+}
+html.tv .det {
+  min-height: 500px;
+}
+html.tv .det h1 {
+  font-size: 46px;
+}
+html.tv .card {
+  width: 216px;
+}
+html.tv .grid {
+  grid-template-columns: repeat(5, 1fr);
+}
+html.tv .grid .card {
+  width: auto;
+}
+html.tv .track {
+  scroll-snap-type: none;
+  overscroll-behavior: auto;
+}
+html.tv .row,
+html.tv .ch {
+  content-visibility: visible;
+}
+html.tv .nv {
+  display: none;
+}
+html.tv .login {
+  min-height: 720px;
+}
+html.tv #modal .md {
+  max-height: 640px;
+}
+html.tv .tmenu {
+  max-height: 430px;
+}
+html.tv #nav {
+  transition: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+html.tv #nav::-webkit-scrollbar {
+  display: none;
+}
+html.tv #nav:hover {
+  width: var(--rail);
+  background:
+    linear-gradient(
+      90deg,
+      rgba(6, 10, 15, .97) 0%,
+      rgba(6, 10, 15, .8) 70%,
+      rgba(6, 10, 15, 0) 100%);
+}
+html.tv #nav:hover .nl {
+  opacity: 0;
+}
+html.tv #nav.open {
+  width: 300px;
+  background:
+    linear-gradient(
+      90deg,
+      #060a0f 0%,
+      #060a0f 80%,
+      rgba(6, 10, 15, 0) 100%);
+}
+html.tv #nav.open .ni {
+  margin-right: 62px;
+}
+html.tv #nav.open .nl {
+  opacity: 1;
+}
+html.tv .card,
+html.tv .im img,
+html.tv .pl,
+html.tv .btn,
+html.tv .ni,
+html.tv .nl,
+html.tv .ch,
+html.tv .ep,
+html.tv .chip,
+html.tv .pfb .av,
+html.tv .pfb .add {
+  transition: none;
+}
+html.tv .slide {
+  transition: opacity .35s linear;
+}
+html.tv .slide .bg,
+html.tv .slide.on .bg,
+html.tv .slide .bg.lo,
+html.tv .slide.on .bg.lo {
+  transform: none;
+  transition: none;
+  filter: none;
+}
+html.tv .hc h1,
+html.tv .det h1 {
+  text-shadow: none;
+}
+html.tv .sk {
+  animation: none;
+  background: var(--bg2);
+}
+html.tv .card:hover {
+  transform: none;
+  box-shadow: none;
+}
+html.tv .card:hover .pl {
+  opacity: 0;
 }
 html.tv :focus {
   outline: 4px solid #fff;
@@ -2072,14 +2202,18 @@ html.tv :focus {
   border-radius: 8px;
 }
 html.tv .card:focus {
-  transform: scale(1.1);
+  transform: scale(1.05);
   z-index: 4;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, .7);
   outline: 4px solid #fff;
   outline-offset: 3px;
 }
 html.tv .card:focus .pl {
   opacity: 1;
+}
+html.tv .chip:focus,
+html.tv .tabs a:focus {
+  outline: 4px solid #fff;
+  outline-offset: -2px;
 }
 html.tv .btn:focus,
 html.tv .ni:focus,
@@ -2089,6 +2223,9 @@ html.tv .ep:focus {
   outline: 4px solid #fff;
   outline-offset: 2px;
   background: rgba(255, 255, 255, .16);
+}
+html.tv .ni:focus {
+  outline-offset: -4px;
 }
 html.tv .btn.pri:focus {
   background: var(--acc2);
@@ -2283,7 +2420,7 @@ html.tv #toast {
 .ngap .ni>*{margin-right:20px}
 .ngap .who .brand>*{margin-right:10px}
 .ngap .lgh>*{margin-right:14px}
-.ngap .who .row>*{margin-right:61px}
+.ngap .who .row>*{margin-right:51px}
 .ngap .pfw>*{margin-bottom:10px}
 .ngap .pfb>*{margin-bottom:14px}
 .ngap .avpick>*{margin-right:10px}

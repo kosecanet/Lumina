@@ -15,13 +15,13 @@ fs.copyFileSync(W + 'vendor/mpegts.min.js', L + 'mpegts.min.js');
 // CSS
 tr(W + 'app.css', L + 'app.tmp.css');
 let css = fs.readFileSync(L + 'app.tmp.css', 'utf8'); fs.unlinkSync(L + 'app.tmp.css');
-const VW = 1536; // TV 1920 px con zoom 1,25
-// clamp()/min()/max(): se evalúan para un televisor (1536x864 css)
+const VW = 1280, VH = 720; // lienzo de tele (tv.js ajusta el zoom a este ancho)
+// clamp()/min()/max(): se evalúan para un televisor (1280x720 css)
 const ev = (s) => {
   s = s.trim(); let m;
   if ((m = s.match(/^(-?[\d.]+)px$/))) return +m[1];
   if ((m = s.match(/^(-?[\d.]+)vw$/))) return +m[1] * VW / 100;
-  if ((m = s.match(/^(-?[\d.]+)vh$/))) return +m[1] * 864 / 100;
+  if ((m = s.match(/^(-?[\d.]+)vh$/))) return +m[1] * VH / 100;
   if ((m = s.match(/^(-?[\d.]+)(rem|em)$/))) return +m[1] * 16;
   const fn = s.match(/^(clamp|min|max)\((.*)\)$/s);
   if (fn) {

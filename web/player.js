@@ -61,6 +61,8 @@ function openUI(kind) {
   ui.wrap.addEventListener('click', e => { if ((e.target === v || e.target === ui.wrap) && st && st.kind === 'vod') toggle(); });
   ui.wrap.addEventListener('dblclick', e => { if (e.target === v) toggleFS(); });
   document.addEventListener('keydown', onKey, true);
+  // el botón que abrió el vídeo queda detrás: sin quitarle el foco, OK lo volvería a pulsar en vez de pausar
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   root.replaceChildren(ui.wrap);
   root.hidden = false;
   document.body.classList.add('noscroll');
@@ -96,6 +98,7 @@ function volumeControls(ui) {
   return [ui.mute, ui.vol];
 }
 
+const isTvUI = () => document.documentElement.classList.contains('tv');
 function onKey(e) {
   if (!st || !$('#modal').hidden) return;
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
@@ -119,8 +122,8 @@ function onKey(e) {
     case ' ': case 'k': if (!live) toggle(); break;
     case 'ArrowLeft': if (!live) skip(e.shiftKey ? -30 : -10); break;
     case 'ArrowRight': if (!live) skip(e.shiftKey ? 30 : 10); break;
-    case 'ArrowUp': if (live) zap(1); else { v.muted = false; v.volume = Math.min(1, v.volume + .05); } break;
-    case 'ArrowDown': if (live) zap(-1); else v.volume = Math.max(0, v.volume - .05); break;
+    case 'ArrowUp': if (live) zap(1); else if (isTvUI()) toggleMenu(); else { v.muted = false; v.volume = Math.min(1, v.volume + .05); } break;
+    case 'ArrowDown': if (live) zap(-1); else if (isTvUI()) toggleMenu(); else v.volume = Math.max(0, v.volume - .05); break;
     case 'PageUp': if (live) zap(1); break;
     case 'PageDown': if (live) zap(-1); break;
     case 'f': toggleFS(); break;
@@ -209,7 +212,7 @@ async function vod(id, opts = {}) {
   ui.kn = el('div', { class: 'kn' }); ui.tip = el('div', { class: 'tip' });
   ui.skb = el('div', { class: 'skb', role: 'slider', 'aria-label': 'Posición' }, el('div', { class: 'tr' }, ui.bf, ui.cu), ui.kn, ui.tip);
   let drag = false;
-  const ratio = e => { const r = ui.skb.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+  const ratio = e => { const r = ui.skb.getBoundingClientRect(); return Math.min(1, Math.max(0, ((window.LuminaClientX ? LuminaClientX(e.clientX) : e.clientX) - r.left) / r.width)); };
   const paint = r => { ui.cu.style.width = r * 100 + '%'; ui.kn.style.left = r * 100 + '%'; };
   ui.skb.addEventListener('pointerdown', e => { ui.skb.setPointerCapture(e.pointerId); drag = true; ui.skb.classList.add('drag'); paint(ratio(e)); });
   ui.skb.addEventListener('pointermove', e => { const r = ratio(e); ui.tip.style.left = r * 100 + '%'; ui.tip.textContent = fmtT(r * dur()); if (drag) paint(r); });
