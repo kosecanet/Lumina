@@ -1121,5 +1121,6 @@ async function setUsers(body, tok) {
     if (!S.profile) { showProfiles(); return; }
   } catch (e) { view.replaceChildren(el('div', { class: 'empty' }, el('h1', { text: 'No se puede conectar' }), el('p', { text: e.message }))); return; }
   route();
+  if (S.live) setTimeout(() => window.Player && Player.preload(), 4000); // reproductor del directo listo antes del primer canal
 })();
 })();

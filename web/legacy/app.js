@@ -1991,6 +1991,7 @@ var __async = (__this, __arguments, generator) => {
         return;
       }
       route();
+      if (S.live) setTimeout(() => window.Player && Player.preload(), 4e3);
     });
   })();
 })();

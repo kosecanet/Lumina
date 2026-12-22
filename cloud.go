@@ -639,7 +639,7 @@ func (a *App) hVodTune(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 403, "sin acceso")
 		return
 	}
-	if busy := a.hub.tune(cloudKey(it), in.Force); busy != nil {
+	if busy := a.hub.tune(cloudKey(it), in.Force, ""); busy != nil {
 		busyJSON(w, busy, a.maxConn())
 		return
 	}

@@ -480,6 +480,48 @@ function applySub() {
 }
 
 /* ================= TV EN DIRECTO ================= */
+// Modo que funcionó en cada canal: 0 normal (el servidor ya convierte lo que este aparato no admite), 1 TS limpio, 2 MP4.
+const liveModes = () => { try { return JSON.parse(localStorage.getItem('lumina.lmodes')) || {}; } catch { return {}; } };
+const liveMode = id => liveModes()[id] || 0;
+function saveLiveMode(id, m) {
+  const all = liveModes(); if ((all[id] || 0) === m) return;
+  if (m) all[id] = m; else delete all[id];
+  try { localStorage.setItem('lumina.lmodes', JSON.stringify(all)); } catch { /* nada */ }
+}
+// códecs opcionales que admite este aparato: el servidor convierte los demás
+let canCache = null;
+function liveCan() {
+  if (canCache === null) {
+    const ok = t => { try { return !!window.MediaSource && MediaSource.isTypeSupported(t); } catch { return false; } };
+    canCache = [ok('audio/mp4; codecs="ac-3"') && 'ac3', ok('audio/mp4; codecs="ec-3"') && 'eac3', ok('video/mp4; codecs="hvc1.1.6.L120.90"') && 'hevc', 'latm'].filter(Boolean).join(',');
+  }
+  return canCache;
+}
+const liveURL = (c, m) => `${location.origin}/live/${c.id}.ts?s=${st.sid}&can=${liveCan()}` + (m ? '&clean=' + m : '');
+
+const ahead = v => { const b = v.buffered, t = v.currentTime; for (let i = b.length - 1; i >= 0; i--) if (b.start(i) <= t + 0.3) return b.end(i) - t; return 0; };
+
+// Llena un colchón de `want` segundos (como mucho durante maxMs) y continúa.
+function fill(tok, want, maxMs, then) {
+  clearInterval(st.fl); const t0 = Date.now(), v = st.ui.v; st.ui.spin.hidden = false;
+  const id = setInterval(() => {
+    if (!st || tok !== st.tok) return clearInterval(id);
+    if (ahead(v) >= want || Date.now() - t0 > maxMs) { clearInterval(id); st.ui.spin.hidden = true; then(); }
+  }, 200);
+  st.fl = id;
+}
+// El directo llega a ritmo real: si se vacía el búfer y se reanuda en cuanto entra algo, se corta cada pocos segundos. Se para
+// un momento hasta tener un colchón, que crece si vuelve a pasar.
+function onLiveWaiting(tok) {
+  if (!st || tok !== st.tok || st.kind !== 'live') return;
+  const v = st.ui.v, b = v.buffered, t = v.currentTime;
+  if (v.paused || t < 0.5) return;
+  for (let i = 0; i < b.length; i++) if (b.start(i) > t && b.start(i) - t < 15) { v.currentTime = b.start(i) + 0.05; return; } // hueco en la emisión: se salta
+  if (ahead(v) > 0.4) return;
+  st.want = Math.min(10, (st.want || 1) + 2);
+  v.pause();
+  fill(tok, st.want, 9000, () => { const p = v.play(); if (p) p.catch(() => {}); });
+}
 async function live(chan, list) {
   const ui = openUI('live');
   st.chan = chan; st.list = list && list.length ? list : [chan];
@@ -494,7 +536,8 @@ async function live(chan, list) {
   const v = ui.v;
   v.addEventListener('ended', () => onLiveErr(st && st.tok));
   st.timer = setInterval(refreshInfo, 15000);
-  try { st.clean = Number(localStorage.getItem('lumina.livemode')) || 0; } catch { st.clean = 0; } // empieza por el modo que funcionó la última vez
+  st.sid = Math.random().toString(36).slice(2, 12); // identifica este reproductor: al cambiar de canal el servidor suelta el anterior al momento
+  st.clean = liveMode(chan.id);
   await tune(false);
 }
 
@@ -533,9 +576,13 @@ function zap(d) {
   if (!st || st.kind !== 'live' || st.list.length < 2) return;
   const i = st.list.findIndex(c => c.id === st.chan.id);
   st.chan = st.list[(i + d + st.list.length) % st.list.length];
-  st.retries = 0;
+  st.retries = 0; st.want = 0; st.okAt = 0; st.clean = liveMode(st.chan.id);
   try { localStorage.setItem('lumina.lastlive', String(st.chan.id)); } catch { /* nada */ }
-  tune(false);
+  // pasando canales deprisa solo se conecta con el último: cada conexión de más hace esperar al proveedor
+  const quick = Date.now() - (st.zapAt || 0) < 700; st.zapAt = Date.now(); clearTimeout(st.zapT);
+  if (!quick) { tune(false); return; }
+  st.tok++; destroyMp(); hideMsg(); st.ui.spin.hidden = false; updateInfo();
+  st.zapT = setTimeout(() => { if (st && st.kind === 'live') tune(false); }, 450);
 }
 
 function destroyMp() {
@@ -547,12 +594,25 @@ function destroyMp() {
 // vigilante: si la imagen se congela 10 s sin error explícito, se reconecta
 function liveWatchdog(tok) {
   clearInterval(st.wd); let lt = -1, lm = Date.now();
+  // si el sonido empieza antes que la primera imagen válida, el navegador se queda esperando en ese hueco: se salta
+  const g0 = Date.now(), gap = setInterval(() => {
+    if (!st || tok !== st.tok || st.ui.v.currentTime > 1 || Date.now() - g0 > 15000) { clearInterval(gap); return; }
+    const v = st.ui.v, b = v.buffered;
+    if (b.length && b.start(0) > v.currentTime + 0.05) v.currentTime = b.start(0) + 0.02;
+  }, 100);
   st.wd = setInterval(() => {
     if (!st || st.kind !== 'live' || tok !== st.tok) return;
     const v = st.ui.v, t = v.currentTime;
-    if (t !== lt || v.paused || !st.ui.msg.hidden) { if (t !== lt && !st.okAt) st.okAt = Date.now(); if (t !== lt && st.okAt && Date.now() - st.okAt > 20000) st.retries = 0; if (t !== lt && t > 3 && !st.saved) { st.saved = true; try { localStorage.setItem('lumina.livemode', String(st.clean || 0)); } catch { /* nada */ } } lt = t; lm = Date.now(); return; }
-    if (Date.now() - lm > 10000) { lm = Date.now(); st.okAt = 0; st.waitAt = 0; onLiveErr(tok); }
-  }, 2000);
+    if (t !== lt || v.paused || !st.ui.msg.hidden) {
+      if (t !== lt && lt >= 0) {
+        if (!st.okAt) st.okAt = Date.now();
+        if (Date.now() - st.okAt > 20000) st.retries = 0;
+        if (t > 3) saveLiveMode(st.chan.id, st.clean || 0);
+      }
+      lt = t; lm = Date.now(); return;
+    }
+    if (Date.now() - lm > 10000) { lm = Date.now(); st.waitAt = 0; onLiveErr(tok); }
+  }, 1000);
 }
 
 async function tune(force, attempt = 0) {
@@ -560,7 +620,8 @@ async function tune(force, attempt = 0) {
   const c = st.chan, tok = ++st.tok;
   if (!st.retries && !attempt) report(`directo «${c.n}» (modo ${st.clean || 0})`);
   destroyMp(); hideMsg(); st.ui.spin.hidden = false; updateInfo();
-  try { await post('/api/live/tune', { id: c.id, force }); }
+  if (st.clean !== 2) loadMpegts().catch(() => { /* se avisa más abajo */ }); // mientras el servidor conecta con el canal
+  try { await post('/api/live/tune', { id: c.id, force, s: st.sid }); }
   catch (e) {
     if (!st || tok !== st.tok) return;
     if (e.status === 409 && e.data) {
@@ -575,37 +636,21 @@ async function tune(force, attempt = 0) {
     // MP4 fragmentado en un <video>: se deja acumular un colchón antes de reproducir y, si se vacía, se vuelve a llenar (sin esto
     // se corta en cada fragmento, porque el directo siempre va justo al borde de lo recibido)
     const v = st.ui.v; v.onerror = () => onLiveErr(tok); lastLiveId = c.id;
-    v.src = location.origin + '/live/' + c.id + '.ts?clean=2'; v.load();
-    const ahead = () => { const b = v.buffered; return b.length ? b.end(b.length - 1) - v.currentTime : 0; };
-    const fill = (want, maxMs, then) => {
-      clearInterval(st.fl); const t0 = Date.now(); st.ui.spin.hidden = false;
-      const id = setInterval(() => {
-        if (!st || tok !== st.tok) return clearInterval(id);
-        if (ahead() >= want || Date.now() - t0 > maxMs) { clearInterval(id); st.ui.spin.hidden = true; then(); }
-      }, 250);
-      st.fl = id;
-    };
+    v.src = liveURL(c, 2); v.load();
     const go = () => { const pr2 = v.play(); if (pr2) pr2.catch(e => { if (e.name === 'NotAllowedError') showMsg('Pulsa para reproducir', [{ label: 'Reproducir', pri: true, fn: () => v.play() }]); }); };
-    // el colchón inicial se adapta: si se corta, el siguiente arranque espera más; con emisiones estables vuelve a bajar
-    const pre = Math.min(6, Math.max(2.5, Number(localStorage.getItem('lumina.pre')) || 2.5));
-    v.onwaiting = () => {
-      if (!st || tok !== st.tok || v.paused || ahead() > 0.3) return;
-      try { localStorage.setItem('lumina.pre', String(Math.min(6, pre + 1))); } catch { /* nada */ }
-      v.pause(); fill(Math.max(5, pre + 1), 20000, go);
-    };
-    const okT = setTimeout(() => { try { if (st && tok === st.tok && pre > 2.5) localStorage.setItem('lumina.pre', String(Math.max(2.5, pre - 0.5))); } catch { /* nada */ } }, 120000);
-    st.preT = okT;
+    v.onwaiting = () => onLiveWaiting(tok);
     liveWatchdog(tok);
-    fill(pre, 9000 + pre * 1000, go); // con el colchón del servidor llega casi al instante; si se vacía, se vuelve a llenar
+    fill(tok, 2.5, 11000, go);
     return;
   }
   let mp;
   try { mp = await loadMpegts(); } catch (e) { return showMsg(e.message, [{ label: 'Cerrar', fn: close }]); }
   if (!st || tok !== st.tok) return;
   if (!mp.isSupported()) return showMsg('Este navegador no puede reproducir TV en directo (necesita Media Source Extensions).', [{ label: 'Cerrar', pri: true, fn: close }]);
-  const p = mp.createPlayer({ type: 'mpegts', isLive: true, url: location.origin + '/live/' + c.id + '.ts' + (st.clean === 1 ? '?clean=1' : '') },
-    // algo más de colchón (menos tirones con listas IPTV irregulares) y limpieza de memoria periódica
-    { enableWorker: true, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 8, liveBufferLatencyMinRemain: 1.5, liveBufferLatencyChasingOnPaused: false,
+  const p = mp.createPlayer({ type: 'mpegts', isLive: true, url: liveURL(c, st.clean) },
+    // se conserva todo el colchón que mande el servidor (hasta unos 15 s): ir pegado al directo provocaba parones al menor tirón.
+    // Solo se salta hacia delante si se acumula muchísimo (p. ej. tras una pausa larga)
+    { enableWorker: true, stashInitialSize: 128 * 1024, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 45, liveBufferLatencyMinRemain: 12, liveBufferLatencyChasingOnPaused: false,
       lazyLoad: false, autoCleanupSourceBuffer: true, autoCleanupMaxBackwardDuration: 20, autoCleanupMinBackwardDuration: 10 });
   st.mp = p; lastLiveId = c.id;
   p.on(mp.Events.ERROR, (t, d, i) => { const m = [t, d, i && (i.msg || i.code)].filter(Boolean).join(' / '); console.warn('[Lumina] error de reproducción:', m); if (st && tok === st.tok) st.lastErr = m; onLiveErr(tok); });
@@ -616,6 +661,7 @@ async function tune(force, attempt = 0) {
       st.lastErr = 'audio ' + ac + ' no compatible con este navegador'; onLiveErr(tok);
     }
   });
+  st.ui.v.onwaiting = () => onLiveWaiting(tok);
   p.attachMediaElement(st.ui.v); p.load();
   liveWatchdog(tok);
   const pr = st.ui.v.play();
@@ -630,23 +676,25 @@ function busy(d) {
 }
 
 function onLiveErr(tok) {
-  if (!st || st.kind !== 'live' || tok !== st.tok) return;
+  if (!st || st.kind !== 'live' || tok !== st.tok || st.errTok === tok) return;
+  st.errTok = tok; // un mismo fallo llega varias veces: solo cuenta como un intento
   const v = st.ui.v;
   report(`directo «${st.chan.n}» (modo ${st.clean || 0}, intento ${st.retries + 1}): ${st.lastErr || (v.error ? 'error del vídeo ' + verr(v) : 'no llega imagen')}; estado ${v.readyState}, t=${(v.currentTime || 0).toFixed(1)}`);
-  // se prueban los modos que falten, sin repetir: en ordenador y móvil antes el MP4 (modo 2), que es el que funciona cuando
-  // mpegts.js no puede; en la tele (webOS) el MP4 en <video> da problemas, así que allí va antes el TS limpio (modo 1)
-  const tv = document.documentElement.classList.contains('tv');
+  const tv = document.documentElement.classList.contains('tv'), played = !!st.okAt;
+  st.okAt = 0;
   if (!st.retries || !st.tried) st.tried = new Set([st.clean || 0]);
-  const next = (tv ? [0, 1, 2] : [0, 2, 1]).find(m => !st.tried.has(m));
-  if (st.retries < 3) {
+  if (st.retries < 4) {
     st.retries++;
+    // si ya se estaba viendo es un corte de la conexión: se reconecta igual que estaba. Si no llegó a arrancar, se prueban los
+    // modos que falten, sin repetir (en la tele el MP4 da problemas, así que va el último)
+    const next = played ? undefined : (tv ? [0, 1, 2] : [0, 2, 1]).find(m => !st.tried.has(m));
     if (next !== undefined) { st.tried.add(next); st.clean = next; }
-    const t = tok; setTimeout(() => { if (st && st.tok === t) tune(false); }, 1500); return;
+    const t = tok; setTimeout(() => { if (st && st.tok === t) tune(false); }, st.retries === 1 ? 250 : 1200); return;
   }
   destroyMp();
   showMsg('No se puede reproducir este canal ahora. Puede que el proveedor no responda, que el canal esté caído o que otra persona haya cambiado de canal.' + (st.lastErr ? ' (' + st.lastErr + ')' : ''),
     [{ label: 'Reintentar', pri: true, fn: () => { st.retries = 0; tune(false); } }, { label: 'Cerrar', fn: close }]);
 }
 
-window.Player = { vod, live, close, closeSilent: () => teardown(false), isOpen: () => !!st };
+window.Player = { vod, live, close, preload: () => loadMpegts().catch(() => { /* se reintenta al usarlo */ }), closeSilent: () => teardown(false), isOpen: () => !!st };
 })();

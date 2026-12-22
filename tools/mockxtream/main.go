@@ -38,6 +38,8 @@ const maxConn = 1
 func main() {
 	addr := flag.String("addr", ":9080", "dirección")
 	flag.DurationVar(&slow, "slow", 0, "retardo artificial al listar series de una categoría")
+	flag.StringVar(&tsDir, "ts", "", "carpeta con <id>.ts: esos canales emiten el archivo (desde la mitad, a ritmo real) con los fallos típicos de un proveedor")
+	flag.Float64Var(&burst, "burst", 2, "segundos que se envían de golpe al conectar (con -ts)")
 	flag.Parse()
 	for i := 1; i <= 40; i++ {
 		c := (i - 1) % len(cats)
@@ -174,6 +176,12 @@ func live(w http.ResponseWriter, r *http.Request) {
 		active.Add(-1)
 		log.Printf("CERRADO canal %d (activas=%d)", id, active.Load())
 	}()
+	if tsDir != "" {
+		if b, err := os.ReadFile(fmt.Sprintf("%s/%d.ts", tsDir, id)); err == nil {
+			liveFile(w, r, id, b)
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
@@ -230,4 +238,49 @@ func seriesFile(w http.ResponseWriter, r *http.Request) {
 		sample = f
 	}
 	http.ServeFile(w, r, sample)
+}
+
+var (
+	tsDir string
+	burst float64
+	epoch = time.Now()
+)
+
+const fileSecs = 300 // duración de los archivos de prueba
+
+// liveFile emite un TS a ritmo real; todas las conexiones siguen el mismo reloj, como un canal de verdad.
+// 104: se calla 5 s cada 20 s y luego recupera; 105: se queda mudo a los 12 s; 106: corta a los 12 s.
+func liveFile(w http.ResponseWriter, r *http.Request, id int, b []byte) {
+	w.Header().Set("Content-Type", "video/mp2t")
+	rate := float64(len(b)) / fileSecs
+	start := 40 + time.Since(epoch).Seconds()
+	at := func(sec float64) int { n := int(sec * rate); return min(n-n%188, len(b)) }
+	pos, t0 := at(start), time.Now()
+	fl := w.(http.Flusher)
+	for pos < len(b) {
+		el := time.Since(t0).Seconds()
+		switch {
+		case id == 106 && el > 12:
+			return
+		case id == 105 && el > 12, id == 104 && int(el)%25 >= 20:
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
+		}
+		if end := at(start + el + burst); end > pos {
+			if _, err := w.Write(b[pos:end]); err != nil {
+				return
+			}
+			fl.Flush()
+			pos = end
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
 }

@@ -167,11 +167,11 @@ func TestVodOccupiesSlot(t *testing.T) {
 	if busy != nil || ls == nil || sub == nil {
 		t.Fatal("el primer vod debería entrar")
 	}
-	b := a.hub.tune(101, false)
+	b := a.hub.tune(101, false, "")
 	if len(b) != 1 || b[0].N != "«Serie»" {
 		t.Fatalf("el directo debería chocar con el vod: %+v", b)
 	}
-	if b := a.hub.tune(101, true); b != nil {
+	if b := a.hub.tune(101, true, ""); b != nil {
 		t.Fatal("forzar debe liberar el hueco")
 	}
 }

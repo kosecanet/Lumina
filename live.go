@@ -24,8 +24,9 @@ import (
 // Sub es un espectador. La cola se mide en bytes (q) y no en trozos: el proveedor manda al empezar una ráfaga mucho más rápida
 // que el vídeo, y eso no es un cliente lento. Solo se corta a quien acumula más de subMaxBytes (~1 min de HD).
 type Sub struct {
-	ch chan []byte
-	q  atomic.Int64
+	ch  chan []byte
+	q   atomic.Int64
+	sid string // reproductor al que pertenece: al cambiar de canal se suelta el anterior sin esperar a que cierre la conexión
 }
 
 const subMaxBytes = 96 << 20
@@ -63,13 +64,22 @@ type LiveStream struct {
 	vod       bool               // ocupa una conexión del proveedor pero no tiene bucle de lectura propio
 	ctx       context.Context    // solo vod: se cancela al expulsarlo
 	cur       context.CancelFunc // solo vod: petición en curso (el navegador abandona las anteriores)
-	ring      [][]byte           // últimos segundos recibidos, para dar un arranque inmediato a quien entra (protegido por hub.mu)
+	info      *tsInfo            // pistas del canal (protegido por hub.mu)
+	infoCh    chan struct{}      // se cierra al conocer las pistas (o al darlas por perdidas)
+	infoOnce  sync.Once
+	ring      [][]byte // últimos segundos recibidos, para dar un arranque inmediato a quien entra (protegido por hub.mu)
 	ringBytes int
 }
 
-// ringMax: unos 8-10 s de un canal HD. Quien entra recibe esto de golpe y arranca sin esperar a llenar su colchón en tiempo real;
-// además queda ese margen de seguridad frente a los tirones de la red o del proveedor.
-const ringMax = 10 << 20
+// ringMax/ringSecs: lo último recibido de cada canal. Quien entra lo recibe de golpe y arranca sin esperar a llenar su colchón en
+// tiempo real; además queda ese margen de seguridad frente a los tirones de la red o del proveedor.
+const (
+	ringMax  = 16 << 20
+	ringSecs = 15.0
+)
+
+// liveMute: si el proveedor no envía nada durante este tiempo, se corta y se vuelve a conectar (sin soltar a los espectadores).
+const liveMute = 6 * time.Second
 
 type Hub struct {
 	a        *App
@@ -88,7 +98,7 @@ type BusyInfo struct {
 
 var liveClient = &http.Client{Transport: &http.Transport{
 	Proxy:                 http.ProxyFromEnvironment,
-	ResponseHeaderTimeout: 20 * time.Second,
+	ResponseHeaderTimeout: 10 * time.Second,
 	TLSHandshakeTimeout:   8 * time.Second,
 	DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
 	IdleConnTimeout:       5 * time.Second,
@@ -156,15 +166,52 @@ func (h *Hub) fillNames(b []BusyInfo) []BusyInfo {
 	return b
 }
 
-// tune se usa antes de conectar el reproductor: comprueba/hace sitio sin abrir el stream.
-func (h *Hub) tune(id int, force bool) []BusyInfo {
+// openLocked devuelve la emisión del canal, conectando con el proveedor si aún no estaba abierta.
+func (h *Hub) openLocked(id int, c *xc) *LiveStream {
+	ls := h.streams[id]
+	if ls == nil || ls.dead {
+		ctx, cancel := context.WithCancel(context.Background())
+		ls = &LiveStream{id: id, hub: h, subs: map[*Sub]struct{}{}, started: time.Now(), cancel: cancel, ready: make(chan struct{}), infoCh: make(chan struct{})}
+		h.streams[id] = ls
+		go ls.run(ctx, c.liveURL(id), c.ua)
+	}
+	return ls
+}
+
+// leaveLocked suelta lo que ese mismo reproductor estuviera viendo en otros canales.
+func (h *Hub) leaveLocked(sid string, except int) {
+	if sid == "" {
+		return
+	}
+	for id, ls := range h.streams {
+		if id == except {
+			continue
+		}
+		for s := range ls.subs {
+			if s.sid == sid {
+				delete(ls.subs, s)
+				close(s.ch)
+			}
+		}
+	}
+}
+
+// tune se llama al elegir canal, antes de que el reproductor pida el vídeo: hace sitio y conecta ya con el proveedor, de modo
+// que mientras el reproductor se prepara el canal va llegando.
+func (h *Hub) tune(id int, force bool, sid string) []BusyInfo {
 	max := h.a.maxConn()
+	c, err := h.a.xclient()
 	var busy []BusyInfo
-	// Al hacer zapping, el navegador tarda unas décimas en cerrar la emisión anterior: antes de dar el canal por ocupado
-	// se espera un momento a que ese espectador desaparezca (con «forzar» no hace falta).
+	// Con reproductores sin identificar, el anterior tarda unas décimas en cerrar: antes de dar el canal por ocupado se espera un momento.
 	for i := 0; i < 15; i++ {
 		h.mu.Lock()
+		h.leaveLocked(sid, id)
 		busy = h.makeRoomLocked(id, max, force)
+		if busy == nil && err == nil && h.a.hasChannel(id) {
+			if ls := h.openLocked(id, c); len(ls.subs) == 0 {
+				ls.armIdleLocked(10 * time.Second)
+			}
+		}
 		h.mu.Unlock()
 		if busy == nil || force {
 			break
@@ -174,7 +221,7 @@ func (h *Hub) tune(id int, force bool) []BusyInfo {
 	return h.fillNames(busy)
 }
 
-func (h *Hub) acquire(id int) (*LiveStream, *Sub, []BusyInfo, error) {
+func (h *Hub) acquire(id int, sid string) (*LiveStream, *Sub, []BusyInfo, error) {
 	if !h.a.hasChannel(id) {
 		return nil, nil, nil, errors.New("canal desconocido")
 	}
@@ -188,18 +235,12 @@ func (h *Hub) acquire(id int) (*LiveStream, *Sub, []BusyInfo, error) {
 		h.mu.Unlock()
 		return nil, nil, h.fillNames(busy), nil
 	}
-	ls := h.streams[id]
-	if ls == nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		ls = &LiveStream{id: id, hub: h, subs: map[*Sub]struct{}{}, started: time.Now(), cancel: cancel, ready: make(chan struct{})}
-		h.streams[id] = ls
-		go ls.run(ctx, c.liveURL(id), c.ua)
-	}
+	ls := h.openLocked(id, c)
 	if ls.idle != nil {
 		ls.idle.Stop()
 		ls.idle = nil
 	}
-	sub := &Sub{ch: make(chan []byte, 16384)}
+	sub := &Sub{ch: make(chan []byte, 16384), sid: sid}
 	ls.replayLocked(sub)
 	ls.subs[sub] = struct{}{}
 	h.mu.Unlock()
@@ -256,10 +297,7 @@ func (h *Hub) warm(id int) bool {
 			return false
 		}
 		h.lastWarm = time.Now()
-		ctx, cancel := context.WithCancel(context.Background())
-		ls = &LiveStream{id: id, hub: h, subs: map[*Sub]struct{}{}, started: time.Now(), cancel: cancel, ready: make(chan struct{})}
-		h.streams[id] = ls
-		go ls.run(ctx, c.liveURL(id), c.ua)
+		ls = h.openLocked(id, c)
 	}
 	if len(ls.subs) == 0 {
 		ls.armIdleLocked(30 * time.Second)
@@ -332,6 +370,20 @@ func (ls *LiveStream) finish(err error) {
 	ls.subs = map[*Sub]struct{}{}
 	h.mu.Unlock()
 	ls.readyOnce.Do(func() { ls.err = err; close(ls.ready) })
+	ls.setInfo(nil)
+}
+
+// setInfo publica las pistas del canal; solo cuenta la primera llamada.
+func (ls *LiveStream) setInfo(in *tsInfo) {
+	if ls.infoCh == nil {
+		return
+	}
+	ls.infoOnce.Do(func() {
+		ls.hub.mu.Lock()
+		ls.info = in
+		ls.hub.mu.Unlock()
+		close(ls.infoCh)
+	})
 }
 
 // replayLocked entrega al nuevo espectador lo ya recibido (agrupado en trozos de 64 KB, siempre en múltiplos de 188 bytes).
@@ -358,11 +410,20 @@ func (ls *LiveStream) resetRing() {
 	ls.hub.mu.Unlock()
 }
 
+// broadcast reparte un trozo (que ya nadie modificará: lo comparten el anillo y todos los espectadores).
 func (ls *LiveStream) broadcast(b []byte) {
+	now := lastPCR(b)
 	ls.hub.mu.Lock()
-	ls.ring = append(ls.ring, append([]byte(nil), b...))
+	ls.ring = append(ls.ring, b)
 	ls.ringBytes += len(b)
-	for ls.ringBytes > ringMax && len(ls.ring) > 1 {
+	old := func() bool { // el trozo más antiguo tiene más de ringSecs según el reloj del canal
+		if now < 0 {
+			return false
+		}
+		t := lastPCR(ls.ring[0])
+		return t >= 0 && now-t > ringSecs
+	}
+	for (ls.ringBytes > ringMax || old()) && len(ls.ring) > 1 {
 		ls.ringBytes -= len(ls.ring[0])
 		ls.ring[0] = nil
 		ls.ring = ls.ring[1:]
@@ -382,10 +443,13 @@ func (ls *LiveStream) broadcast(b []byte) {
 // connect abre la emisión del proveedor con reintentos (tras un corte el proveedor tarda un instante en liberar la conexión).
 func (ls *LiveStream) connect(ctx context.Context, url, ua string) (*http.Response, error) {
 	var lastErr error
-	for attempt := 0; attempt < 4; attempt++ {
+	// al cambiar de canal el proveedor suele tardar entre unas décimas y un par de segundos en liberar la conexión anterior:
+	// los primeros reintentos van seguidos para arrancar en cuanto lo haga
+	waits := []time.Duration{0, 300, 500, 800, 1300, 2500}
+	for attempt := 0; attempt < len(waits); attempt++ {
 		if attempt > 0 {
 			select {
-			case <-time.After(time.Duration(attempt) * 900 * time.Millisecond):
+			case <-time.After(waits[attempt] * time.Millisecond):
 			case <-ctx.Done():
 				return nil, errors.New("cancelado")
 			}
@@ -444,7 +508,17 @@ func (ls *LiveStream) subCount() int {
 func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 	t0 := time.Now()
 	log.Printf("directo: abriendo canal %d", ls.id)
-	resp, err := ls.connect(ctx, url, ua)
+	// cada conexión tiene su propio contexto: si el proveedor se queda mudo se corta esa conexión, no la emisión
+	var cctx context.Context
+	cut := func() {}
+	redial := func() {
+		cut()
+		c, stop := context.WithCancel(ctx)
+		cctx, cut = c, stop
+	}
+	redial()
+	defer func() { cut() }()
+	resp, err := ls.connect(cctx, url, ua)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("directo: canal %d no se pudo abrir tras %.1fs: %v", ls.id, time.Since(t0).Seconds(), err)
@@ -457,37 +531,89 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 		log.Printf("directo: canal %d cerrado tras %.1fs, %d KB recibidos", ls.id, time.Since(t0).Seconds(), ls.bytes.Load()/1024)
 	}()
 	ls.readyOnce.Do(func() { close(ls.ready) })
-	wd := time.AfterFunc(25*time.Second, ls.cancel) // si el proveedor se queda mudo, se corta
-	defer wd.Stop()
-	// Si el proveedor corta la emisión, se reconecta sin que los espectadores pierdan la sesión (máx. 3 cortes por minuto).
+	// Si el proveedor corta la emisión o se queda mudo, se reconecta sin que los espectadores pierdan la sesión.
+	vpid := -1 // pista de vídeo, cuando se conozca
 	var drops []time.Time
+	var tail []byte // últimos paquetes repartidos, para encontrar el punto exacto donde seguir tras una reconexión
+	var sp *splicer
+	var clean *starter
+	var held []byte // imagen a medias: se reparte al completarse, para que un corte no deje medio fotograma en el reproductor
+	var head []byte // comienzo de la emisión, hasta conocer sus pistas
+	clock := -1.0   // último reloj (PCR) repartido
+	buf := make([]byte, 64<<10)
 	for {
-		// Se reenvía en cuanto llegan datos (menor latencia de arranque), siempre en múltiplos de 188 bytes (paquetes TS)
-		var carry []byte
+		stop := cut
+		wd := time.AfterFunc(liveMute, func() {
+			log.Printf("directo: canal %d: el proveedor lleva %.0fs sin enviar nada; se vuelve a conectar", ls.id, liveMute.Seconds())
+			stop()
+		})
+		k := 0 // bytes pendientes al principio de buf (paquete a medias)
 		last := time.Now()
 		for {
-			b := make([]byte, 64<<10)
-			k := copy(b, carry)
-			n, rerr := resp.Body.Read(b[k:])
-			total := k + n
+			n, rerr := resp.Body.Read(buf[k:])
 			if n > 0 {
-				if gap := time.Since(last); gap > 3*time.Second { // para distinguir cortes del proveedor de cortes hacia el cliente
+				if gap := time.Since(last); gap > 2*time.Second { // para distinguir cortes del proveedor de cortes hacia el cliente
 					log.Printf("directo: canal %d: el proveedor no envió datos durante %.1fs", ls.id, gap.Seconds())
 				}
 				last = time.Now()
-				wd.Reset(25 * time.Second)
+				wd.Reset(liveMute)
 				ls.bytes.Add(int64(n))
-				if emit := total - total%188; emit > 0 {
-					ls.broadcast(b[:emit])
-					carry = append(carry[:0], b[emit:total]...)
-				} else {
-					carry = append(carry[:0], b[:total]...)
+				k += n
+				emit := k - k%tsPkt // siempre paquetes TS enteros
+				if emit > 0 {
+					b := buf[:emit]
+					if sp != nil {
+						if b = sp.feed(b); b != nil {
+							log.Printf("directo: canal %d: emisión retomada (%s)", ls.id, sp.how)
+							if sp.how == spliceKey {
+								clean = newStarter(sp.info)
+							}
+							sp = nil
+						}
+					}
+					if clean != nil && len(b) > 0 {
+						if b = clean.feed(b); clean.done {
+							clean = nil
+						}
+					}
+					if v := vpid; v >= 0 && len(b) > 0 {
+						all := append(held, b...)
+						cutAt := lastStart(all, v)
+						if cutAt < 0 && len(all) > 4<<20 {
+							cutAt = len(all)
+						}
+						cutAt = max(cutAt, 0)
+						b, held = all[:cutAt], append([]byte(nil), all[cutAt:]...)
+					}
+					if len(b) > 0 {
+						// copia del tamaño justo: guardar trozos del búfer de lectura retenía 64 KB por cada pocos KB recibidos
+						b = append(make([]byte, 0, len(b)), b...)
+						if t := lastPCR(b); t >= 0 {
+							clock = t
+						}
+						if tail = append(tail, b[max(0, len(b)-spliceTail):]...); len(tail) > spliceTail {
+							tail = append([]byte(nil), tail[len(tail)-spliceTail:]...)
+						}
+						ls.broadcast(b)
+						if ls.infoPending() {
+							head = append(head, b...)
+							if in := probeTS(head); in != nil || len(head) > 4<<20 {
+								ls.setInfo(in)
+								head = nil
+								if in != nil {
+									vpid = in.vPID
+								}
+							}
+						}
+					}
+					k = copy(buf, buf[emit:k])
 				}
 			}
 			if rerr != nil {
 				break
 			}
 		}
+		wd.Stop()
 		resp.Body.Close()
 		if ctx.Err() != nil || ls.subCount() == 0 {
 			break
@@ -501,16 +627,32 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 			}
 		}
 		drops = append(keep, now)
-		if len(drops) > 3 {
+		if len(drops) > 10 {
+			log.Printf("directo: canal %d: demasiados cortes seguidos del proveedor", ls.id)
 			break
 		}
-		wd.Reset(25 * time.Second)
-		ls.resetRing() // tras un corte hay salto de tiempos: lo anterior no sirve para quien entre ahora
-		if resp, err = ls.connect(ctx, url, ua); err != nil {
+		redial()
+		if resp, err = ls.connect(cctx, url, ua); err != nil {
+			log.Printf("directo: canal %d: no se pudo reconectar: %v", ls.id, err)
 			break
+		}
+		held, clean = nil, nil
+		if clock >= 0 {
+			ls.hub.mu.Lock()
+			sp = &splicer{tail: tail, clock: clock, info: ls.info}
+			ls.hub.mu.Unlock()
 		}
 	}
 	ls.finish(nil)
+}
+
+func (ls *LiveStream) infoPending() bool {
+	select {
+	case <-ls.infoCh:
+		return false
+	default:
+		return true
+	}
 }
 
 func (h *Hub) viewerMap() map[int]int {
@@ -575,7 +717,8 @@ func (a *App) hLiveStream(w http.ResponseWriter, r *http.Request) {
 		log.Printf("directo: canal %d → %s [%s] modo %s: %s, %d KB en %.1fs", id, clientIP(r), clientKind(r.UserAgent()), mode,
 			cw.result(), cw.n>>10, time.Since(t0).Seconds())
 	}()
-	ls, sub, busy, err := a.hub.acquire(id)
+	q := r.URL.Query()
+	ls, sub, busy, err := a.hub.acquire(id, q.Get("s"))
 	if err != nil {
 		jsonErr(w, 400, err.Error())
 		return
@@ -600,11 +743,42 @@ func (a *App) hLiveStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
 	tReady := time.Since(t0)
-	if (mode == "1" || mode == "2") && a.ffmpeg != "" {
-		a.cleanLive(w, r, rc, sub, mode == "2", id, tReady)
+	// Las pistas del canal se conocen con los primeros datos: si este aparato no puede con alguna, se convierte desde el
+	// principio. El reproductor indica en «can» los códecs opcionales que admite.
+	select {
+	case <-ls.infoCh:
+	case <-time.After(4 * time.Second):
+	case <-r.Context().Done():
+		return
+	}
+	a.hub.mu.Lock()
+	in := ls.info
+	a.hub.mu.Unlock()
+	can := "," + q.Get("can") + ","
+	conv := ""
+	if in != nil && q.Has("can") {
+		switch in.ac {
+		case "ac3", "eac3", "mp2", "latm":
+			if !strings.Contains(can, ","+in.ac+",") {
+				conv = "audio " + in.ac
+			}
+		}
+		if in.vc == "mpeg2" || in.vc == "hevc" && !strings.Contains(can, ",hevc,") {
+			conv = "vídeo " + in.vc
+		}
+	}
+	if (mode == "1" || mode == "2" || conv != "") && a.ffmpeg != "" {
+		if conv != "" {
+			log.Printf("directo: canal %d: se convierte el %s para %s", id, conv, clientKind(r.UserAgent()))
+		}
+		a.cleanLive(w, r, rc, sub, in, mode == "2", strings.HasPrefix(conv, "vídeo"), id, tReady)
 		return
 	}
 	w.Header().Set("Content-Type", "video/mp2t")
+	st := newStarter(in)
+	if in != nil && in.audios < 2 {
+		in = nil // nada que filtrar
+	}
 	for {
 		select {
 		case b, ok := <-sub.ch:
@@ -612,6 +786,10 @@ func (a *App) hLiveStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sub.take(b)
+			if b = in.only(st.feed(b)); len(b) == 0 {
+				continue
+			}
+			// (con varios audios se envía solo el elegido: castellano si lo hay)
 			// un cliente que no lee (TV apagada, wifi caído) no debe retener la conexión del proveedor
 			_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Second))
 			if _, err := w.Write(b); err != nil {
@@ -626,17 +804,44 @@ func (a *App) hLiveStream(w http.ResponseWriter, r *http.Request) {
 
 // cleanLive re-empaqueta el directo sin recodificar el vídeo: solo el primer vídeo y el primer audio (pasado a AAC), sin
 // subtítulos DVB ni tablas extrañas. Algunos proveedores emiten TS que el navegador no digiere tal cual; limpio sí. No toca la conexión al proveedor.
-func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, sub *Sub, fmp4 bool, id int, tReady time.Duration) {
+func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, sub *Sub, in *tsInfo, fmp4, enc bool, id int, tReady time.Duration) {
 	t1 := time.Now()
 	first := true
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if enc {
+		select {
+		case x264Sem <- struct{}{}:
+			defer func() { <-x264Sem }()
+		case <-time.After(3 * time.Second):
+			jsonErr(w, 503, "el servidor está ocupado convirtiendo otros vídeos")
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+	// conociendo ya las pistas basta un análisis corto; si aun así falla, el reproductor reintenta con «clean» y se analiza más
+	analyze := "1000000"
+	if in == nil || r.URL.Query().Get("clean") != "" {
+		analyze = "3000000"
+	}
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
-		"-fflags", "+genpts+discardcorrupt+nobuffer", "-analyzeduration", "2500000", "-probesize", "4000000",
-		"-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy",
+		// sin «nobuffer»: descartaba lo leído al analizar el canal y había que esperar otra vez a un fotograma clave
+		"-fflags", "+genpts+discardcorrupt", "-analyzeduration", analyze, "-probesize", "4000000",
+		"-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0?"}
+	if enc { // MPEG-2 (canales SD) o HEVC sin soporte en el aparato
+		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "8M", "-bufsize", "8M", "-bf", "0", "-g", "50",
+			"-pix_fmt", "yuv420p", "-vf", "yadif=deint=interlaced,scale='min(1920,iw)':-2")
+	} else {
+		args = append(args, "-c:v", "copy")
+		if !fmp4 { // emisiones sin fotogramas clave marcados: ffmpeg no enviaría nada; el reproductor sabe dónde empezar
+			args = append(args, "-copyinkf")
+		}
+	}
+	args = append(args,
 		// el audio se pasa siempre a AAC estéreo: muchos canales emiten AC3/E-AC3 (Dolby) o MP2, que los navegadores de
 		// escritorio no decodifican (vídeo negro o «could not open»); convertir solo el audio apenas gasta CPU
-		"-c:a", "aac", "-b:a", "160k", "-ac", "2", "-af", "aresample=async=1", "-sn", "-dn"}
+		"-c:a", "aac", "-b:a", "160k", "-ac", "2", "-af", "aresample=async=1", "-sn", "-dn")
 	if fmp4 {
 		// MP4 fragmentado (como hace Jellyfin): el <video> lo reproduce sin mpegts.js
 		w.Header().Set("Content-Type", "video/mp4")
@@ -648,7 +853,7 @@ func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.Respons
 	cmd := exec.CommandContext(ctx, a.ffmpeg, args...)
 	var stderr limitBuf
 	cmd.Stderr = &stderr
-	in, err := cmd.StdinPipe()
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return
 	}
@@ -667,8 +872,9 @@ func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.Respons
 			log.Printf("directo: canal %d: ffmpeg no produjo vídeo: %s", id, stderr.String())
 		}
 	}()
+	st := newStarter(in)
 	go func() {
-		defer in.Close()
+		defer stdin.Close()
 		for {
 			select {
 			case b, ok := <-sub.ch:
@@ -676,7 +882,7 @@ func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.Respons
 					return
 				}
 				sub.take(b)
-				if _, err := in.Write(b); err != nil {
+				if _, err := stdin.Write(in.only(st.feed(b))); err != nil {
 					return
 				}
 			case <-ctx.Done():

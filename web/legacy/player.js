@@ -79,13 +79,13 @@ var __async = (__this, __arguments, generator) => {
         const d = (Date.now() - st.waitAt) / 1e3;
         st.waitAt = 0;
         if (d > 2.5) {
-          let ahead = 0;
+          let ahead2 = 0;
           try {
             const b = v.buffered;
-            if (b.length) ahead = b.end(b.length - 1) - v.currentTime;
+            if (b.length) ahead2 = b.end(b.length - 1) - v.currentTime;
           } catch (e) {
           }
-          report("".concat(st.kind === "live" ? "directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ")") : "".concat(what(), " (modo ").concat(st.mode, ")"), " parado ").concat(d.toFixed(1), " s esperando datos; b\xFAfer ").concat(ahead.toFixed(1), " s"));
+          report("".concat(st.kind === "live" ? "directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ")") : "".concat(what(), " (modo ").concat(st.mode, ")"), " parado ").concat(d.toFixed(1), " s esperando datos; b\xFAfer ").concat(ahead2.toFixed(1), " s"));
         }
       }
     });
@@ -821,6 +821,75 @@ var __async = (__this, __arguments, generator) => {
     v.append(tr);
     tr.track.mode = "showing";
   }
+  const liveModes = () => {
+    try {
+      return JSON.parse(localStorage.getItem("lumina.lmodes")) || {};
+    } catch (e) {
+      return {};
+    }
+  };
+  const liveMode = (id) => liveModes()[id] || 0;
+  function saveLiveMode(id, m) {
+    const all = liveModes();
+    if ((all[id] || 0) === m) return;
+    if (m) all[id] = m;
+    else delete all[id];
+    try {
+      localStorage.setItem("lumina.lmodes", JSON.stringify(all));
+    } catch (e) {
+    }
+  }
+  let canCache = null;
+  function liveCan() {
+    if (canCache === null) {
+      const ok = (t) => {
+        try {
+          return !!window.MediaSource && MediaSource.isTypeSupported(t);
+        } catch (e) {
+          return false;
+        }
+      };
+      canCache = [ok('audio/mp4; codecs="ac-3"') && "ac3", ok('audio/mp4; codecs="ec-3"') && "eac3", ok('video/mp4; codecs="hvc1.1.6.L120.90"') && "hevc", "latm"].filter(Boolean).join(",");
+    }
+    return canCache;
+  }
+  const liveURL = (c, m) => "".concat(location.origin, "/live/").concat(c.id, ".ts?s=").concat(st.sid, "&can=").concat(liveCan()) + (m ? "&clean=" + m : "");
+  const ahead = (v) => {
+    const b = v.buffered, t = v.currentTime;
+    for (let i = b.length - 1; i >= 0; i--) if (b.start(i) <= t + 0.3) return b.end(i) - t;
+    return 0;
+  };
+  function fill(tok, want, maxMs, then) {
+    clearInterval(st.fl);
+    const t0 = Date.now(), v = st.ui.v;
+    st.ui.spin.hidden = false;
+    const id = setInterval(() => {
+      if (!st || tok !== st.tok) return clearInterval(id);
+      if (ahead(v) >= want || Date.now() - t0 > maxMs) {
+        clearInterval(id);
+        st.ui.spin.hidden = true;
+        then();
+      }
+    }, 200);
+    st.fl = id;
+  }
+  function onLiveWaiting(tok) {
+    if (!st || tok !== st.tok || st.kind !== "live") return;
+    const v = st.ui.v, b = v.buffered, t = v.currentTime;
+    if (v.paused || t < 0.5) return;
+    for (let i = 0; i < b.length; i++) if (b.start(i) > t && b.start(i) - t < 15) {
+      v.currentTime = b.start(i) + 0.05;
+      return;
+    }
+    if (ahead(v) > 0.4) return;
+    st.want = Math.min(10, (st.want || 1) + 2);
+    v.pause();
+    fill(tok, st.want, 9e3, () => {
+      const p = v.play();
+      if (p) p.catch(() => {
+      });
+    });
+  }
   function live(chan, list) {
     return __async(this, null, function* () {
       const ui = openUI("live");
@@ -848,11 +917,8 @@ var __async = (__this, __arguments, generator) => {
       const v = ui.v;
       v.addEventListener("ended", () => onLiveErr(st && st.tok));
       st.timer = setInterval(refreshInfo, 15e3);
-      try {
-        st.clean = Number(localStorage.getItem("lumina.livemode")) || 0;
-      } catch (e) {
-        st.clean = 0;
-      }
+      st.sid = Math.random().toString(36).slice(2, 12);
+      st.clean = liveMode(chan.id);
       yield tune(false);
     });
   }
@@ -904,11 +970,28 @@ var __async = (__this, __arguments, generator) => {
     const i = st.list.findIndex((c) => c.id === st.chan.id);
     st.chan = st.list[(i + d + st.list.length) % st.list.length];
     st.retries = 0;
+    st.want = 0;
+    st.okAt = 0;
+    st.clean = liveMode(st.chan.id);
     try {
       localStorage.setItem("lumina.lastlive", String(st.chan.id));
     } catch (e) {
     }
-    tune(false);
+    const quick = Date.now() - (st.zapAt || 0) < 700;
+    st.zapAt = Date.now();
+    clearTimeout(st.zapT);
+    if (!quick) {
+      tune(false);
+      return;
+    }
+    st.tok++;
+    destroyMp();
+    hideMsg();
+    st.ui.spin.hidden = false;
+    updateInfo();
+    st.zapT = setTimeout(() => {
+      if (st && st.kind === "live") tune(false);
+    }, 450);
   }
   function destroyMp() {
     if (st) {
@@ -939,18 +1022,22 @@ var __async = (__this, __arguments, generator) => {
   function liveWatchdog(tok) {
     clearInterval(st.wd);
     let lt = -1, lm = Date.now();
+    const g0 = Date.now(), gap = setInterval(() => {
+      if (!st || tok !== st.tok || st.ui.v.currentTime > 1 || Date.now() - g0 > 15e3) {
+        clearInterval(gap);
+        return;
+      }
+      const v = st.ui.v, b = v.buffered;
+      if (b.length && b.start(0) > v.currentTime + 0.05) v.currentTime = b.start(0) + 0.02;
+    }, 100);
     st.wd = setInterval(() => {
       if (!st || st.kind !== "live" || tok !== st.tok) return;
       const v = st.ui.v, t = v.currentTime;
       if (t !== lt || v.paused || !st.ui.msg.hidden) {
-        if (t !== lt && !st.okAt) st.okAt = Date.now();
-        if (t !== lt && st.okAt && Date.now() - st.okAt > 2e4) st.retries = 0;
-        if (t !== lt && t > 3 && !st.saved) {
-          st.saved = true;
-          try {
-            localStorage.setItem("lumina.livemode", String(st.clean || 0));
-          } catch (e) {
-          }
+        if (t !== lt && lt >= 0) {
+          if (!st.okAt) st.okAt = Date.now();
+          if (Date.now() - st.okAt > 2e4) st.retries = 0;
+          if (t > 3) saveLiveMode(st.chan.id, st.clean || 0);
         }
         lt = t;
         lm = Date.now();
@@ -958,11 +1045,10 @@ var __async = (__this, __arguments, generator) => {
       }
       if (Date.now() - lm > 1e4) {
         lm = Date.now();
-        st.okAt = 0;
         st.waitAt = 0;
         onLiveErr(tok);
       }
-    }, 2e3);
+    }, 1e3);
   }
   function tune(force, attempt = 0) {
     return __async(this, null, function* () {
@@ -973,8 +1059,10 @@ var __async = (__this, __arguments, generator) => {
       hideMsg();
       st.ui.spin.hidden = false;
       updateInfo();
+      if (st.clean !== 2) loadMpegts().catch(() => {
+      });
       try {
-        yield post("/api/live/tune", { id: c.id, force });
+        yield post("/api/live/tune", { id: c.id, force, s: st.sid });
       } catch (e) {
         if (!st || tok !== st.tok) return;
         if (e.status === 409 && e.data) {
@@ -991,51 +1079,17 @@ var __async = (__this, __arguments, generator) => {
         const v = st.ui.v;
         v.onerror = () => onLiveErr(tok);
         lastLiveId = c.id;
-        v.src = location.origin + "/live/" + c.id + ".ts?clean=2";
+        v.src = liveURL(c, 2);
         v.load();
-        const ahead = () => {
-          const b = v.buffered;
-          return b.length ? b.end(b.length - 1) - v.currentTime : 0;
-        };
-        const fill = (want, maxMs, then) => {
-          clearInterval(st.fl);
-          const t0 = Date.now();
-          st.ui.spin.hidden = false;
-          const id = setInterval(() => {
-            if (!st || tok !== st.tok) return clearInterval(id);
-            if (ahead() >= want || Date.now() - t0 > maxMs) {
-              clearInterval(id);
-              st.ui.spin.hidden = true;
-              then();
-            }
-          }, 250);
-          st.fl = id;
-        };
         const go = () => {
           const pr2 = v.play();
           if (pr2) pr2.catch((e) => {
             if (e.name === "NotAllowedError") showMsg("Pulsa para reproducir", [{ label: "Reproducir", pri: true, fn: () => v.play() }]);
           });
         };
-        const pre = Math.min(6, Math.max(2.5, Number(localStorage.getItem("lumina.pre")) || 2.5));
-        v.onwaiting = () => {
-          if (!st || tok !== st.tok || v.paused || ahead() > 0.3) return;
-          try {
-            localStorage.setItem("lumina.pre", String(Math.min(6, pre + 1)));
-          } catch (e) {
-          }
-          v.pause();
-          fill(Math.max(5, pre + 1), 2e4, go);
-        };
-        const okT = setTimeout(() => {
-          try {
-            if (st && tok === st.tok && pre > 2.5) localStorage.setItem("lumina.pre", String(Math.max(2.5, pre - 0.5)));
-          } catch (e) {
-          }
-        }, 12e4);
-        st.preT = okT;
+        v.onwaiting = () => onLiveWaiting(tok);
         liveWatchdog(tok);
-        fill(pre, 9e3 + pre * 1e3, go);
+        fill(tok, 2.5, 11e3, go);
         return;
       }
       let mp;
@@ -1047,13 +1101,15 @@ var __async = (__this, __arguments, generator) => {
       if (!st || tok !== st.tok) return;
       if (!mp.isSupported()) return showMsg("Este navegador no puede reproducir TV en directo (necesita Media Source Extensions).", [{ label: "Cerrar", pri: true, fn: close }]);
       const p = mp.createPlayer(
-        { type: "mpegts", isLive: true, url: location.origin + "/live/" + c.id + ".ts" + (st.clean === 1 ? "?clean=1" : "") },
-        // algo más de colchón (menos tirones con listas IPTV irregulares) y limpieza de memoria periódica
+        { type: "mpegts", isLive: true, url: liveURL(c, st.clean) },
+        // se conserva todo el colchón que mande el servidor (hasta unos 15 s): ir pegado al directo provocaba parones al menor tirón.
+        // Solo se salta hacia delante si se acumula muchísimo (p. ej. tras una pausa larga)
         {
           enableWorker: true,
+          stashInitialSize: 128 * 1024,
           liveBufferLatencyChasing: true,
-          liveBufferLatencyMaxLatency: 8,
-          liveBufferLatencyMinRemain: 1.5,
+          liveBufferLatencyMaxLatency: 45,
+          liveBufferLatencyMinRemain: 12,
           liveBufferLatencyChasingOnPaused: false,
           lazyLoad: false,
           autoCleanupSourceBuffer: true,
@@ -1076,6 +1132,7 @@ var __async = (__this, __arguments, generator) => {
           onLiveErr(tok);
         }
       });
+      st.ui.v.onwaiting = () => onLiveWaiting(tok);
       p.attachMediaElement(st.ui.v);
       p.load();
       liveWatchdog(tok);
@@ -1094,14 +1151,16 @@ var __async = (__this, __arguments, generator) => {
     ]);
   }
   function onLiveErr(tok) {
-    if (!st || st.kind !== "live" || tok !== st.tok) return;
+    if (!st || st.kind !== "live" || tok !== st.tok || st.errTok === tok) return;
+    st.errTok = tok;
     const v = st.ui.v;
     report("directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ", intento ").concat(st.retries + 1, "): ").concat(st.lastErr || (v.error ? "error del v\xEDdeo " + verr(v) : "no llega imagen"), "; estado ").concat(v.readyState, ", t=").concat((v.currentTime || 0).toFixed(1)));
-    const tv = document.documentElement.classList.contains("tv");
+    const tv = document.documentElement.classList.contains("tv"), played = !!st.okAt;
+    st.okAt = 0;
     if (!st.retries || !st.tried) st.tried = /* @__PURE__ */ new Set([st.clean || 0]);
-    const next2 = (tv ? [0, 1, 2] : [0, 2, 1]).find((m) => !st.tried.has(m));
-    if (st.retries < 3) {
+    if (st.retries < 4) {
       st.retries++;
+      const next2 = played ? void 0 : (tv ? [0, 1, 2] : [0, 2, 1]).find((m) => !st.tried.has(m));
       if (next2 !== void 0) {
         st.tried.add(next2);
         st.clean = next2;
@@ -1109,7 +1168,7 @@ var __async = (__this, __arguments, generator) => {
       const t = tok;
       setTimeout(() => {
         if (st && st.tok === t) tune(false);
-      }, 1500);
+      }, st.retries === 1 ? 250 : 1200);
       return;
     }
     destroyMp();
@@ -1121,5 +1180,6 @@ var __async = (__this, __arguments, generator) => {
       } }, { label: "Cerrar", fn: close }]
     );
   }
-  window.Player = { vod, live, close, closeSilent: () => teardown(false), isOpen: () => !!st };
+  window.Player = { vod, live, close, preload: () => loadMpegts().catch(() => {
+  }), closeSilent: () => teardown(false), isOpen: () => !!st };
 })();

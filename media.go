@@ -940,7 +940,7 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 		// nube: la conversión se guarda en disco y el reproductor la lee a su ritmo. Si ffmpeg tuviera que esperar a que
 		// la tele lea (búfer lleno), dejaría de leer del proveedor y este corta la conexión al rato: la conversión
 		// acababa antes de tiempo y la tele se paraba unos minutos después.
-		ok, rerr = a.spoolSend(ctx, cancel, out, buf[:n], rerr, write)
+		ok, rerr = a.spoolSend(ctx, cancel, out, buf[:n], rerr, write, r.URL.Query().Get("f") == "ts")
 	} else {
 		ok = write(buf[:n])
 		for ok && rerr == nil {
@@ -968,7 +968,7 @@ func (a *App) hRemux(w http.ResponseWriter, r *http.Request) {
 
 // spoolSend copia la salida de ffmpeg a un archivo temporal tan deprisa como llegue y, en paralelo, se la envía al
 // cliente desde ese archivo a su ritmo. Devuelve si el cliente sigue conectado y el error de lectura de ffmpeg.
-func (a *App) spoolSend(ctx context.Context, cancel context.CancelFunc, out io.Reader, first []byte, ferr error, write func([]byte) bool) (bool, error) {
+func (a *App) spoolSend(ctx context.Context, cancel context.CancelFunc, out io.Reader, first []byte, ferr error, write func([]byte) bool, pace bool) (bool, error) {
 	dir := filepath.Join(a.dir, "tmp")
 	_ = os.MkdirAll(dir, 0o700)
 	f, err := os.CreateTemp(dir, "conv-*.bin")
@@ -1039,12 +1039,34 @@ func (a *App) spoolSend(ctx context.Context, cancel context.CancelFunc, out io.R
 		return false, rdErr
 	}
 	defer rf.Close()
-	buf := make([]byte, 128<<10)
+	buf := make([]byte, 128<<10/tsPkt*tsPkt)
 	var pos int64
 	ok := true
+	t0, pcr0 := time.Now(), -1.0
 	for ok {
-		if avail := size.Load() - pos; avail > 0 {
+		avail := size.Load() - pos
+		if pace && !done.Load() {
+			avail -= avail % tsPkt // paquetes enteros, para poder leer el reloj
+		}
+		if avail > 0 {
 			n, err := rf.ReadAt(buf[:min(int64(len(buf)), avail)], pos)
+			if n > 0 && pace {
+				// tele: como mucho 30 s por delante de la reproducción. Con minutos acumulados se le llena la memoria y corta
+				// la conexión (en la biblioteca esto lo hace ffmpeg con -readrate; aquí no, porque frenaría al proveedor)
+				if t := lastPCR(buf[:n]); t >= 0 {
+					if pcr0 < 0 {
+						pcr0 = t
+					}
+					if d := time.Duration((t-pcr0-30)*float64(time.Second)) - time.Since(t0); d > 0 {
+						select {
+						case <-time.After(d):
+						case <-ctx.Done():
+							ok = false
+							continue
+						}
+					}
+				}
+			}
 			if n > 0 {
 				pos += int64(n)
 				ok = write(buf[:n])

@@ -938,14 +938,15 @@ func (a *App) hLiveEPG(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) hLiveTune(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ID    int  `json:"id"`
-		Force bool `json:"force"`
+		ID    int    `json:"id"`
+		Force bool   `json:"force"`
+		S     string `json:"s"` // reproductor que lo pide
 	}
 	if err := readJSON(r, &in); err != nil {
 		jsonErr(w, 400, "datos no válidos")
 		return
 	}
-	if busy := a.hub.tune(in.ID, in.Force); busy != nil {
+	if busy := a.hub.tune(in.ID, in.Force, in.S); busy != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(409)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "busy", "playing": busy, "max": a.maxConn()})
