@@ -292,6 +292,19 @@ func (u *Updater) setState(s string) { u.mu.Lock(); u.state = s; u.mu.Unlock() }
 
 // Apply descarga, verifica e instala la release encontrada por Check. No reinicia: devuelve nil y el llamador llama a restartSelf.
 func (u *Updater) Apply(ctx context.Context) (string, error) {
+	// la release guardada puede ser de hace horas y haberse borrado ya (en GitHub solo queda la última): se vuelve a
+	// consultar justo antes de instalar
+	u.mu.Lock()
+	busy := u.busy
+	u.mu.Unlock()
+	if !busy && version != "dev" {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := u.Check(cctx)
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("no se pudo consultar la última versión: %w", err)
+		}
+	}
 	u.mu.Lock()
 	if u.busy {
 		u.mu.Unlock()
