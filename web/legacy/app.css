@@ -783,11 +783,13 @@ main {
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
+  align-items: start;
   gap: 26px 16px;
   padding: 8px var(--pad) 70px;
 }
 .grid .card {
   width: auto;
+  min-width: 0;
 }
 .ph {
   padding: 44px var(--pad) 14px;
@@ -2097,7 +2099,7 @@ html.tv .card {
   width: 216px;
 }
 html.tv .grid {
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 html.tv .grid .card {
   width: auto;

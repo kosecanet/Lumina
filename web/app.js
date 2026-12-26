@@ -160,12 +160,14 @@ function lazyImg(src, im) {
   return img;
 }
 
+const stars = c => c.r > 0 ? '★ ' + c.r.toFixed(1).replace('.', ',') : '';
 function card(c) {
+  const su = [stars(c), c.su].filter(Boolean).join('  ·  ');
   const im = el('div', { class: 'im', style: grad(c.ti), 'data-i': initials(c.ti) });
   im.append(lazyImg(thumbUrl(c), im), el('div', { class: 'pl' }, icon('play')));
   if (c.p > 0) im.append(el('div', { class: 'pb' }, el('i', { style: `width:${Math.round(c.p * 100)}%` })));
   return el('a', { class: 'card', href: cardHref(c), title: c.ti }, im,
-    el('div', { class: 'ct', text: c.ti }), c.su ? el('div', { class: 'cs', text: c.su }) : null);
+    el('div', { class: 'ct', text: c.ti }), su ? el('div', { class: 'cs', text: su }) : null);
 }
 
 function nnPct(now) { return now ? Math.min(100, Math.max(0, (Date.now() / 1000 - now.s) / Math.max(1, now.e - now.s) * 100)) : 0; }
@@ -369,7 +371,9 @@ async function vHome(_, q, tok) {
 
 async function vLib([id], q, tok) {
   const d = await api('/api/library/' + id);
+  const ORD = [['az', 'A – Z'], ['rate', 'Mejor valoradas'], ['recent', 'Añadidos recientemente'], ['year', 'Año']], sk = 'lumina.sort.' + id;
   let col = q.get('col') || '', sort = 'az', filter = '';
+  try { const s = localStorage.getItem(sk); if (ORD.some(o => o[0] === s)) sort = s; } catch { /* sin almacenamiento */ }
   let all = d.cards;
   const grid = el('div', { class: 'grid' });
   const sentinel = el('div', { class: 'more' });
@@ -378,24 +382,43 @@ async function vLib([id], q, tok) {
   const BATCH = 60;
   const io = new IntersectionObserver(es => { if (es[0].isIntersecting) more(); }, { rootMargin: '900px' });
   function more() { const end = Math.min(list.length, shown + BATCH); for (; shown < end; shown++) grid.append(card(list[shown])); }
-  const by = { az: (a, b) => a.ti.localeCompare(b.ti, 'es', { sensitivity: 'base' }), recent: (a, b) => b.a - a.a, year: (a, b) => (b.y || 0) - (a.y || 0) };
+  const by = { az: (a, b) => a.ti.localeCompare(b.ti, 'es', { sensitivity: 'base' }), recent: (a, b) => b.a - a.a, year: (a, b) => (b.y || 0) - (a.y || 0),
+    rate: (a, b) => (b.rw || 0) - (a.rw || 0) || by.az(a, b) };
   function refresh() {
     const f = filter.toLowerCase();
     list = all.filter(c => (!col || c.co === col) && (!f || c.ti.toLowerCase().includes(f))).sort(by[sort]);
     grid.replaceChildren(); shown = 0; more();
-    cnt.textContent = list.length + (list.length === 1 ? ' título' : ' títulos');
+    cnt.textContent = list.length + (list.length === 1 ? ' título' : ' títulos') + (sort === 'rate' && d.rating ? ` · buscando valoraciones (faltan ${d.rating})` : '');
   }
+  const setSort = v => { sort = v; try { localStorage.setItem(sk, v); } catch { /* nada */ } refresh(); if (v === 'rate' && !all.some(c => c.r)) toast(d.rating ? 'Se están buscando las valoraciones: tardan un poco la primera vez' : 'No hay valoraciones: pon una clave gratuita de TMDB en Ajustes → Sistema', !d.rating); };
+  const oname = () => 'Orden: ' + ORD.find(o => o[0] === sort)[1];
+  // en la tele, un botón que va pasando por las opciones (los desplegables no se manejan bien con el mando)
+  const ord = document.documentElement.classList.contains('tv')
+    ? el('button', { class: 'btn', onclick: e => { setSort(ORD[(ORD.findIndex(o => o[0] === sort) + 1) % ORD.length][0]); e.currentTarget.textContent = oname(); } }, oname())
+    : el('select', { class: 'inp', 'aria-label': 'Ordenar', onchange: e => setSort(e.target.value) }, ORD.map(([v, t]) => el('option', { value: v, text: t })));
+  if (ord.tagName === 'SELECT') ord.value = sort;
   const chips = d.cols && d.cols.length ? el('div', { class: 'chips' }, [['', 'Todo'], ...d.cols.map(c => [c, c])].map(([v, t]) => el('button', {
     class: 'chip' + (v === col ? ' on' : ''), text: t,
     onclick: e => { col = v; chips.querySelectorAll('.chip').forEach(b => b.classList.toggle('on', b === e.currentTarget)); refresh(); },
   }))) : null;
   const head = el('div', { class: 'ph' }, el('h1', { text: d.lib.name }), cnt,
     el('input', { class: 'inp', type: 'search', placeholder: 'Filtrar…', 'aria-label': 'Filtrar', oninput: debounce(e => { filter = e.target.value.trim(); refresh(); }, 150) }),
-    el('select', { class: 'inp', 'aria-label': 'Ordenar', onchange: e => { sort = e.target.value; refresh(); } },
-      el('option', { value: 'az', text: 'A – Z' }), el('option', { value: 'recent', text: 'Añadidos recientemente' }), el('option', { value: 'year', text: 'Año' })));
+    ord);
   if (!all.length && !d.pending) return mount(tok, el('div', null, head, el('div', { class: 'empty' }, el('p', { text: 'Esta biblioteca está vacía (o aún se está escaneando).' }))));
   mount(tok, el('div', null, head, chips, grid, sentinel));
   refresh(); io.observe(sentinel);
+  // las notas que faltan llegan en segundo plano: se repinta solo si se está arriba, para no mover lo que se está mirando
+  const rated = async n => {
+    await sleep(n < 5 ? 4000 : 15000);
+    if (tok !== navToken) return;
+    if (sort === 'rate' && scrollY < 80 && !grid.contains(document.activeElement)) {
+      let r; try { r = await api('/api/library/' + id); } catch { return; }
+      if (tok !== navToken) return;
+      all = r.cards; d.rating = r.rating; if (scrollY < 80 && !grid.contains(document.activeElement)) refresh();
+    }
+    if (d.rating) rated(n + 1);
+  };
+  if (d.rating) rated(0);
   // biblioteca en la nube: las categorías que aún se están leyendo del proveedor van llegando poco a poco
   if (d.pending) {
     cnt.textContent += ' · cargando…';
@@ -852,7 +875,7 @@ async function metaPanel() {
   const key = el('input', { class: 'inp', placeholder: c.hasKey ? '•••••••• (clave guardada)' : 'Clave de la API de TMDB', autocomplete: 'off' });
   const st = el('span', { class: 'pill ' + (c.hasKey ? 'ok' : ''), text: c.hasKey ? 'TMDB activo' : 'Usando Wikipedia' });
   return el('div', { class: 'panel' }, el('h3', { text: 'Información de películas y series' }),
-    el('p', { class: 'hint', text: 'En la ficha de cada título se muestra la sinopsis, los géneros y el reparto en castellano. Sin clave se usa la Wikipedia (solo sinopsis). Con una clave gratuita de TMDB (themoviedb.org → Ajustes → API) se obtiene la ficha completa.' }),
+    el('p', { class: 'hint', text: 'En la ficha de cada título se muestra la sinopsis, los géneros y el reparto en castellano. Sin clave se usa la Wikipedia (solo sinopsis). Con una clave gratuita de TMDB (themoviedb.org → Ajustes → API) se obtiene la ficha completa y las valoraciones para ordenar las bibliotecas.' }),
     el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, key,
       el('button', { class: 'btn pri', onclick: async e => {
         e.currentTarget.disabled = true;

@@ -87,7 +87,7 @@ func api(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(slow)
 		cid := r.URL.Query().Get("category_id")
 		var out []map[string]any
-		for id := 1; id <= 6; id++ {
+		for id := 1; id <= 60; id++ {
 			c := "11"
 			if id%2 == 0 {
 				c = "12"
@@ -95,8 +95,8 @@ func api(w http.ResponseWriter, r *http.Request) {
 			if cid != "" && cid != c {
 				continue
 			}
-			out = append(out, map[string]any{"series_id": id, "name": fmt.Sprintf("Serie de prueba %d", id), "cover": fmt.Sprintf("http://%s/icon/%d.png", r.Host, id),
-				"plot": "Una serie de ejemplo.", "releaseDate": "2020-01-01", "rating": "7.5", "category_id": c})
+			out = append(out, map[string]any{"series_id": id, "name": []string{"Serie de prueba", "Una serie con un título larguísimo que no cabe en la tarjeta", "Corta"}[id%3] + fmt.Sprintf(" %d (%d) (ES)", id, 2000+id%25), "cover": fmt.Sprintf("http://%s/icon/%d.png", r.Host, id),
+				"plot": "Una serie de ejemplo.", "releaseDate": "2020-01-01", "rating": strconv.FormatFloat(float64(id*7%101)/10, 'f', 1, 64), "category_id": c})
 		}
 		json.NewEncoder(w).Encode(out)
 	case "get_series_info":

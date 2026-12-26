@@ -762,7 +762,7 @@ func (a *App) cloudLibCards(l Library) ([]Card, int, error) {
 		if co == "" {
 			co = "Otras series"
 		}
-		cards = append(cards, Card{T: "s", ID: id, Th: id, SA: true, Ti: s.Name, Y: s.Year, Co: co})
+		cards = append(cards, Card{T: "s", ID: id, Th: id, SA: true, Ti: s.Name, Y: s.Year, Co: co, R: s.Rating})
 	}
 	return cards, pending, nil
 }

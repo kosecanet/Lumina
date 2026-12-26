@@ -36,6 +36,8 @@ type Card struct {
 	Se int     `json:"se,omitempty"`
 	E  int     `json:"e,omitempty"`
 	Co string  `json:"co,omitempty"`
+	R  float64 `json:"r,omitempty"`  // valoración (0-10)
+	RW float64 `json:"rw,omitempty"` // la misma, ponderada por votos: solo para ordenar
 }
 
 type Row struct {
@@ -329,7 +331,7 @@ func (app *App) hLibrary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sort.Slice(cols, func(i, j int) bool { return strings.ToLower(cols[i]) < strings.ToLower(cols[j]) })
-		writeJSON(w, r, map[string]any{"lib": l, "cards": cards, "cols": cols, "pending": pending})
+		writeJSON(w, r, map[string]any{"lib": l, "cards": cards, "cols": cols, "pending": pending, "rating": a.rateCards(cards)})
 		return
 	}
 	a.mu.RLock()
@@ -364,7 +366,7 @@ func (app *App) hLibrary(w http.ResponseWriter, r *http.Request) {
 		cn = append(cn, c)
 	}
 	sort.Strings(cn)
-	writeJSON(w, r, map[string]any{"lib": l, "cards": cards, "cols": cn})
+	writeJSON(w, r, map[string]any{"lib": l, "cards": cards, "cols": cn, "rating": a.rateCards(cards)})
 }
 
 func (app *App) hSeries(w http.ResponseWriter, r *http.Request) {

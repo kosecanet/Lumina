@@ -262,7 +262,9 @@ var __async = (__this, __arguments, generator) => {
     if (tv) imgIO.observe(img);
     return img;
   }
+  const stars = (c) => c.r > 0 ? "\u2605 " + c.r.toFixed(1).replace(".", ",") : "";
   function card(c) {
+    const su = [stars(c), c.su].filter(Boolean).join("  \xB7  ");
     const im = el("div", { class: "im", style: grad(c.ti), "data-i": initials(c.ti) });
     im.append(lazyImg(thumbUrl(c), im), el("div", { class: "pl" }, icon("play")));
     if (c.p > 0) im.append(el("div", { class: "pb" }, el("i", { style: "width:".concat(Math.round(c.p * 100), "%") })));
@@ -271,7 +273,7 @@ var __async = (__this, __arguments, generator) => {
       { class: "card", href: cardHref(c), title: c.ti },
       im,
       el("div", { class: "ct", text: c.ti }),
-      c.su ? el("div", { class: "cs", text: c.su }) : null
+      su ? el("div", { class: "cs", text: su }) : null
     );
   }
   function nnPct(now) {
@@ -561,7 +563,13 @@ var __async = (__this, __arguments, generator) => {
   function vLib(_0, _1, _2) {
     return __async(this, arguments, function* ([id], q, tok) {
       const d = yield api("/api/library/" + id);
+      const ORD = [["az", "A \u2013 Z"], ["rate", "Mejor valoradas"], ["recent", "A\xF1adidos recientemente"], ["year", "A\xF1o"]], sk = "lumina.sort." + id;
       let col = q.get("col") || "", sort = "az", filter = "";
+      try {
+        const s = localStorage.getItem(sk);
+        if (ORD.some((o) => o[0] === s)) sort = s;
+      } catch (e) {
+      }
       let all = d.cards;
       const grid = el("div", { class: "grid" });
       const sentinel = el("div", { class: "more" });
@@ -575,15 +583,35 @@ var __async = (__this, __arguments, generator) => {
         const end = Math.min(list.length, shown + BATCH);
         for (; shown < end; shown++) grid.append(card(list[shown]));
       }
-      const by = { az: (a, b) => a.ti.localeCompare(b.ti, "es", { sensitivity: "base" }), recent: (a, b) => b.a - a.a, year: (a, b) => (b.y || 0) - (a.y || 0) };
+      const by = {
+        az: (a, b) => a.ti.localeCompare(b.ti, "es", { sensitivity: "base" }),
+        recent: (a, b) => b.a - a.a,
+        year: (a, b) => (b.y || 0) - (a.y || 0),
+        rate: (a, b) => (b.rw || 0) - (a.rw || 0) || by.az(a, b)
+      };
       function refresh() {
         const f = filter.toLowerCase();
         list = all.filter((c) => (!col || c.co === col) && (!f || c.ti.toLowerCase().includes(f))).sort(by[sort]);
         grid.replaceChildren();
         shown = 0;
         more();
-        cnt.textContent = list.length + (list.length === 1 ? " t\xEDtulo" : " t\xEDtulos");
+        cnt.textContent = list.length + (list.length === 1 ? " t\xEDtulo" : " t\xEDtulos") + (sort === "rate" && d.rating ? " \xB7 buscando valoraciones (faltan ".concat(d.rating, ")") : "");
       }
+      const setSort = (v) => {
+        sort = v;
+        try {
+          localStorage.setItem(sk, v);
+        } catch (e) {
+        }
+        refresh();
+        if (v === "rate" && !all.some((c) => c.r)) toast(d.rating ? "Se est\xE1n buscando las valoraciones: tardan un poco la primera vez" : "No hay valoraciones: pon una clave gratuita de TMDB en Ajustes \u2192 Sistema", !d.rating);
+      };
+      const oname = () => "Orden: " + ORD.find((o) => o[0] === sort)[1];
+      const ord = document.documentElement.classList.contains("tv") ? el("button", { class: "btn", onclick: (e) => {
+        setSort(ORD[(ORD.findIndex((o) => o[0] === sort) + 1) % ORD.length][0]);
+        e.currentTarget.textContent = oname();
+      } }, oname()) : el("select", { class: "inp", "aria-label": "Ordenar", onchange: (e) => setSort(e.target.value) }, ORD.map(([v, t]) => el("option", { value: v, text: t })));
+      if (ord.tagName === "SELECT") ord.value = sort;
       const chips = d.cols && d.cols.length ? el("div", { class: "chips" }, [["", "Todo"], ...d.cols.map((c) => [c, c])].map(([v, t]) => el("button", {
         class: "chip" + (v === col ? " on" : ""),
         text: t,
@@ -602,21 +630,30 @@ var __async = (__this, __arguments, generator) => {
           filter = e.target.value.trim();
           refresh();
         }, 150) }),
-        el(
-          "select",
-          { class: "inp", "aria-label": "Ordenar", onchange: (e) => {
-            sort = e.target.value;
-            refresh();
-          } },
-          el("option", { value: "az", text: "A \u2013 Z" }),
-          el("option", { value: "recent", text: "A\xF1adidos recientemente" }),
-          el("option", { value: "year", text: "A\xF1o" })
-        )
+        ord
       );
       if (!all.length && !d.pending) return mount(tok, el("div", null, head, el("div", { class: "empty" }, el("p", { text: "Esta biblioteca est\xE1 vac\xEDa (o a\xFAn se est\xE1 escaneando)." }))));
       mount(tok, el("div", null, head, chips, grid, sentinel));
       refresh();
       io.observe(sentinel);
+      const rated = (n) => __async(null, null, function* () {
+        yield sleep(n < 5 ? 4e3 : 15e3);
+        if (tok !== navToken) return;
+        if (sort === "rate" && scrollY < 80 && !grid.contains(document.activeElement)) {
+          let r;
+          try {
+            r = yield api("/api/library/" + id);
+          } catch (e) {
+            return;
+          }
+          if (tok !== navToken) return;
+          all = r.cards;
+          d.rating = r.rating;
+          if (scrollY < 80 && !grid.contains(document.activeElement)) refresh();
+        }
+        if (d.rating) rated(n + 1);
+      });
+      if (d.rating) rated(0);
       if (d.pending) {
         cnt.textContent += " \xB7 cargando\u2026";
         const again = (n) => __async(null, null, function* () {
@@ -1502,7 +1539,7 @@ var __async = (__this, __arguments, generator) => {
         "div",
         { class: "panel" },
         el("h3", { text: "Informaci\xF3n de pel\xEDculas y series" }),
-        el("p", { class: "hint", text: "En la ficha de cada t\xEDtulo se muestra la sinopsis, los g\xE9neros y el reparto en castellano. Sin clave se usa la Wikipedia (solo sinopsis). Con una clave gratuita de TMDB (themoviedb.org \u2192 Ajustes \u2192 API) se obtiene la ficha completa." }),
+        el("p", { class: "hint", text: "En la ficha de cada t\xEDtulo se muestra la sinopsis, los g\xE9neros y el reparto en castellano. Sin clave se usa la Wikipedia (solo sinopsis). Con una clave gratuita de TMDB (themoviedb.org \u2192 Ajustes \u2192 API) se obtiene la ficha completa y las valoraciones para ordenar las bibliotecas." }),
         el(
           "div",
           { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },

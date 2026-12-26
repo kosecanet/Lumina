@@ -147,6 +147,8 @@ func getJSON(u string, hdr map[string]string, out any) error {
 
 // ---------- TMDB ----------
 
+var tmdbBase = "https://api.themoviedb.org/3"
+
 func tmdbURL(key, path string, q url.Values) (string, map[string]string) {
 	if q == nil {
 		q = url.Values{}
@@ -158,7 +160,7 @@ func tmdbURL(key, path string, q url.Values) (string, map[string]string) {
 	} else {
 		q.Set("api_key", key)
 	}
-	return "https://api.themoviedb.org/3" + path + "?" + q.Encode(), hdr
+	return tmdbBase + path + "?" + q.Encode(), hdr
 }
 
 func tmdbCheck(key string) error {
@@ -358,7 +360,8 @@ func (a *App) hMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, title, year := "movie", it.Title, it.Year
 	if it.Kind == "episode" {
-		kind, title, year = "tv", it.Series, 0
+		kind = "tv"
+		title, year = metaTitle(it.Series, 0)
 	}
 	if strings.TrimSpace(title) == "" {
 		writeJSON(w, r, map[string]any{"meta": nil})
