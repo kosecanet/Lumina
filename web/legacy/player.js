@@ -821,6 +821,7 @@ var __async = (__this, __arguments, generator) => {
     v.append(tr);
     tr.track.mode = "showing";
   }
+  const isTV = () => document.documentElement.classList.contains("tv");
   const liveModes = () => {
     try {
       return JSON.parse(localStorage.getItem("lumina.lmodes")) || {};
@@ -828,7 +829,27 @@ var __async = (__this, __arguments, generator) => {
       return {};
     }
   };
-  const liveMode = (id) => liveModes()[id] || 0;
+  const liveMode = (id) => {
+    const m = liveModes()[id] || 0;
+    return m === 2 && isTV() ? 3 : m;
+  };
+  let counts = false;
+  try {
+    counts = !!localStorage.getItem("lumina.frames");
+  } catch (e) {
+  }
+  function frames(v) {
+    let n = v.webkitDecodedFrameCount || 0;
+    if (!n && v.getVideoPlaybackQuality) n = v.getVideoPlaybackQuality().totalVideoFrames || 0;
+    if (n && !counts) {
+      counts = true;
+      try {
+        localStorage.setItem("lumina.frames", "1");
+      } catch (e) {
+      }
+    }
+    return counts ? n : -1;
+  }
   function saveLiveMode(id, m) {
     const all = liveModes();
     if ((all[id] || 0) === m) return;
@@ -1021,7 +1042,8 @@ var __async = (__this, __arguments, generator) => {
   }
   function liveWatchdog(tok) {
     clearInterval(st.wd);
-    let lt = -1, lm = Date.now();
+    let lt = -1, lm = Date.now(), dark = 0;
+    const f0 = frames(st.ui.v);
     const g0 = Date.now(), gap = setInterval(() => {
       if (!st || tok !== st.tok || st.ui.v.currentTime > 1 || Date.now() - g0 > 15e3) {
         clearInterval(gap);
@@ -1032,18 +1054,31 @@ var __async = (__this, __arguments, generator) => {
     }, 100);
     st.wd = setInterval(() => {
       if (!st || st.kind !== "live" || tok !== st.tok) return;
-      const v = st.ui.v, t = v.currentTime;
+      const v = st.ui.v, t = v.currentTime, n = frames(v), began = t > 0.5 && t !== lt;
+      const radio = st.mp && st.mp.mediaInfo && st.mp.mediaInfo.hasVideo === false;
+      if (began && !radio && !v.paused && !st.seen && (v.videoWidth === 0 || n === 0 || n > 0 && n === f0)) {
+        if (++dark >= 4) {
+          dark = 0;
+          st.lastErr = "hay sonido pero no imagen";
+          st.okAt = 0;
+          onLiveErr(tok);
+          return;
+        }
+      } else if (began) {
+        dark = 0;
+        st.seen = true;
+      }
       if (t !== lt || v.paused || !st.ui.msg.hidden) {
         if (t !== lt && lt >= 0) {
-          if (!st.okAt) st.okAt = Date.now();
-          if (Date.now() - st.okAt > 2e4) st.retries = 0;
-          if (t > 3) saveLiveMode(st.chan.id, st.clean || 0);
+          if (!st.okAt && st.seen) st.okAt = Date.now();
+          if (st.okAt && Date.now() - st.okAt > 2e4) st.retries = 0;
+          if (t > 3 && st.seen) saveLiveMode(st.chan.id, st.clean || 0);
         }
         lt = t;
         lm = Date.now();
         return;
       }
-      if (Date.now() - lm > 1e4) {
+      if (Date.now() - lm > (t < 0.5 && ahead(v) > 2 ? 5e3 : 1e4)) {
         lm = Date.now();
         st.waitAt = 0;
         onLiveErr(tok);
@@ -1058,6 +1093,7 @@ var __async = (__this, __arguments, generator) => {
       destroyMp();
       hideMsg();
       st.ui.spin.hidden = false;
+      st.seen = false;
       updateInfo();
       if (st.clean !== 2) loadMpegts().catch(() => {
       });
@@ -1155,12 +1191,12 @@ var __async = (__this, __arguments, generator) => {
     st.errTok = tok;
     const v = st.ui.v;
     report("directo \xAB".concat(st.chan.n, "\xBB (modo ").concat(st.clean || 0, ", intento ").concat(st.retries + 1, "): ").concat(st.lastErr || (v.error ? "error del v\xEDdeo " + verr(v) : "no llega imagen"), "; estado ").concat(v.readyState, ", t=").concat((v.currentTime || 0).toFixed(1)));
-    const tv = document.documentElement.classList.contains("tv"), played = !!st.okAt;
+    const tv = isTV(), played = !!st.okAt;
     st.okAt = 0;
     if (!st.retries || !st.tried) st.tried = /* @__PURE__ */ new Set([st.clean || 0]);
     if (st.retries < 4) {
       st.retries++;
-      const next2 = played ? void 0 : (tv ? [0, 1, 2] : [0, 2, 1]).find((m) => !st.tried.has(m));
+      const next2 = played ? void 0 : (tv ? [0, 3, 1] : [0, 2, 3, 1]).find((m) => !st.tried.has(m));
       if (next2 !== void 0) {
         st.tried.add(next2);
         st.clean = next2;

@@ -480,9 +480,18 @@ function applySub() {
 }
 
 /* ================= TV EN DIRECTO ================= */
-// Modo que funcionó en cada canal: 0 normal (el servidor ya convierte lo que este aparato no admite), 1 TS limpio, 2 MP4.
+// Modo que funcionó en cada canal: 0 normal (el servidor ya convierte lo que este aparato no admite), 1 TS limpio, 2 MP4, 3 vídeo recodificado.
+const isTV = () => document.documentElement.classList.contains('tv');
 const liveModes = () => { try { return JSON.parse(localStorage.getItem('lumina.lmodes')) || {}; } catch { return {}; } };
-const liveMode = id => liveModes()[id] || 0;
+const liveMode = id => { const m = liveModes()[id] || 0; return m === 2 && isTV() ? 3 : m; }; // en las teles el MP4 daba solo sonido
+// Imágenes decodificadas por el vídeo, o -1 si este aparato no lleva la cuenta (algunas teles dan siempre 0).
+let counts = false; try { counts = !!localStorage.getItem('lumina.frames'); } catch { /* nada */ }
+function frames(v) {
+  let n = v.webkitDecodedFrameCount || 0;
+  if (!n && v.getVideoPlaybackQuality) n = v.getVideoPlaybackQuality().totalVideoFrames || 0;
+  if (n && !counts) { counts = true; try { localStorage.setItem('lumina.frames', '1'); } catch { /* nada */ } }
+  return counts ? n : -1;
+}
 function saveLiveMode(id, m) {
   const all = liveModes(); if ((all[id] || 0) === m) return;
   if (m) all[id] = m; else delete all[id];
@@ -593,7 +602,7 @@ function destroyMp() {
 
 // vigilante: si la imagen se congela 10 s sin error explícito, se reconecta
 function liveWatchdog(tok) {
-  clearInterval(st.wd); let lt = -1, lm = Date.now();
+  clearInterval(st.wd); let lt = -1, lm = Date.now(), dark = 0; const f0 = frames(st.ui.v);
   // si el sonido empieza antes que la primera imagen válida, el navegador se queda esperando en ese hueco: se salta
   const g0 = Date.now(), gap = setInterval(() => {
     if (!st || tok !== st.tok || st.ui.v.currentTime > 1 || Date.now() - g0 > 15000) { clearInterval(gap); return; }
@@ -602,16 +611,22 @@ function liveWatchdog(tok) {
   }, 100);
   st.wd = setInterval(() => {
     if (!st || st.kind !== 'live' || tok !== st.tok) return;
-    const v = st.ui.v, t = v.currentTime;
+    const v = st.ui.v, t = v.currentTime, n = frames(v), began = t > 0.5 && t !== lt;
+    // hay sonido pero no imagen: el aparato no decodifica este vídeo (salvo que el canal sea de radio)
+    const radio = st.mp && st.mp.mediaInfo && st.mp.mediaInfo.hasVideo === false;
+    if (began && !radio && !v.paused && !st.seen && (v.videoWidth === 0 || n === 0 || (n > 0 && n === f0))) {
+      if (++dark >= 4) { dark = 0; st.lastErr = 'hay sonido pero no imagen'; st.okAt = 0; onLiveErr(tok); return; }
+    } else if (began) { dark = 0; st.seen = true; }
     if (t !== lt || v.paused || !st.ui.msg.hidden) {
       if (t !== lt && lt >= 0) {
-        if (!st.okAt) st.okAt = Date.now();
-        if (Date.now() - st.okAt > 20000) st.retries = 0;
-        if (t > 3) saveLiveMode(st.chan.id, st.clean || 0);
+        if (!st.okAt && st.seen) st.okAt = Date.now();
+        if (st.okAt && Date.now() - st.okAt > 20000) st.retries = 0;
+        if (t > 3 && st.seen) saveLiveMode(st.chan.id, st.clean || 0);
       }
       lt = t; lm = Date.now(); return;
     }
-    if (Date.now() - lm > 10000) { lm = Date.now(); st.waitAt = 0; onLiveErr(tok); }
+    // con datos de sobra y sin arrancar, el aparato no puede con este vídeo: no hace falta esperar tanto
+    if (Date.now() - lm > (t < 0.5 && ahead(v) > 2 ? 5000 : 10000)) { lm = Date.now(); st.waitAt = 0; onLiveErr(tok); }
   }, 1000);
 }
 
@@ -619,7 +634,7 @@ async function tune(force, attempt = 0) {
   if (!st) return;
   const c = st.chan, tok = ++st.tok;
   if (!st.retries && !attempt) report(`directo «${c.n}» (modo ${st.clean || 0})`);
-  destroyMp(); hideMsg(); st.ui.spin.hidden = false; updateInfo();
+  destroyMp(); hideMsg(); st.ui.spin.hidden = false; st.seen = false; updateInfo();
   if (st.clean !== 2) loadMpegts().catch(() => { /* se avisa más abajo */ }); // mientras el servidor conecta con el canal
   try { await post('/api/live/tune', { id: c.id, force, s: st.sid }); }
   catch (e) {
@@ -680,14 +695,14 @@ function onLiveErr(tok) {
   st.errTok = tok; // un mismo fallo llega varias veces: solo cuenta como un intento
   const v = st.ui.v;
   report(`directo «${st.chan.n}» (modo ${st.clean || 0}, intento ${st.retries + 1}): ${st.lastErr || (v.error ? 'error del vídeo ' + verr(v) : 'no llega imagen')}; estado ${v.readyState}, t=${(v.currentTime || 0).toFixed(1)}`);
-  const tv = document.documentElement.classList.contains('tv'), played = !!st.okAt;
+  const tv = isTV(), played = !!st.okAt;
   st.okAt = 0;
   if (!st.retries || !st.tried) st.tried = new Set([st.clean || 0]);
   if (st.retries < 4) {
     st.retries++;
     // si ya se estaba viendo es un corte de la conexión: se reconecta igual que estaba. Si no llegó a arrancar, se prueban los
-    // modos que falten, sin repetir (en la tele el MP4 da problemas, así que va el último)
-    const next = played ? undefined : (tv ? [0, 1, 2] : [0, 2, 1]).find(m => !st.tried.has(m));
+    // modos que falten, sin repetir (en la tele el MP4 da problemas y reempaquetar no arregla un vídeo que no decodifica)
+    const next = played ? undefined : (tv ? [0, 3, 1] : [0, 2, 3, 1]).find(m => !st.tried.has(m));
     if (next !== undefined) { st.tried.add(next); st.clean = next; }
     const t = tok; setTimeout(() => { if (st && st.tok === t) tune(false); }, st.retries === 1 ? 250 : 1200); return;
   }

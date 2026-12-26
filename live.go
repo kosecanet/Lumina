@@ -79,7 +79,11 @@ const (
 )
 
 // liveMute: si el proveedor no envía nada durante este tiempo, se corta y se vuelve a conectar (sin soltar a los espectadores).
-const liveMute = 6 * time.Second
+// Hay proveedores que envían a tirones, con silencios normales de 4-6 s: en ese caso se espera más antes de darlo por mudo.
+const (
+	liveMute     = 6 * time.Second
+	liveMuteLong = 9 * time.Second
+)
 
 type Hub struct {
 	a        *App
@@ -539,12 +543,15 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 	var clean *starter
 	var held []byte // imagen a medias: se reparte al completarse, para que un corte no deje medio fotograma en el reproductor
 	var head []byte // comienzo de la emisión, hasta conocer sus pistas
-	clock := -1.0   // último reloj (PCR) repartido
+	mute := liveMute
+	clock := -1.0 // último reloj (PCR) repartido
 	buf := make([]byte, 64<<10)
 	for {
 		stop := cut
-		wd := time.AfterFunc(liveMute, func() {
-			log.Printf("directo: canal %d: el proveedor lleva %.0fs sin enviar nada; se vuelve a conectar", ls.id, liveMute.Seconds())
+		var wait atomic.Int64 // la lee también el temporizador
+		wait.Store(int64(mute))
+		wd := time.AfterFunc(mute, func() {
+			log.Printf("directo: canal %d: el proveedor lleva %.0fs sin enviar nada; se vuelve a conectar", ls.id, time.Duration(wait.Load()).Seconds())
 			stop()
 		})
 		k := 0 // bytes pendientes al principio de buf (paquete a medias)
@@ -554,9 +561,13 @@ func (ls *LiveStream) run(ctx context.Context, url, ua string) {
 			if n > 0 {
 				if gap := time.Since(last); gap > 2*time.Second { // para distinguir cortes del proveedor de cortes hacia el cliente
 					log.Printf("directo: canal %d: el proveedor no envió datos durante %.1fs", ls.id, gap.Seconds())
+					if gap > 3500*time.Millisecond {
+						mute = liveMuteLong
+						wait.Store(int64(mute))
+					}
 				}
 				last = time.Now()
-				wd.Reset(liveMute)
+				wd.Reset(mute)
 				ls.bytes.Add(int64(n))
 				k += n
 				emit := k - k%tsPkt // siempre paquetes TS enteros
@@ -767,11 +778,14 @@ func (a *App) hLiveStream(w http.ResponseWriter, r *http.Request) {
 			conv = "vídeo " + in.vc
 		}
 	}
+	if mode == "3" && !strings.HasPrefix(conv, "vídeo") { // el aparato no saca imagen de este canal tal como viene: se recodifica
+		conv = "vídeo"
+	}
 	if (mode == "1" || mode == "2" || conv != "") && a.ffmpeg != "" {
 		if conv != "" {
 			log.Printf("directo: canal %d: se convierte el %s para %s", id, conv, clientKind(r.UserAgent()))
 		}
-		a.cleanLive(w, r, rc, sub, in, mode == "2", strings.HasPrefix(conv, "vídeo"), id, tReady)
+		a.cleanLive(w, r, rc, sub, in, mode == "2", mode == "3" || strings.HasPrefix(conv, "vídeo"), id, tReady)
 		return
 	}
 	w.Header().Set("Content-Type", "video/mp2t")
@@ -822,14 +836,14 @@ func (a *App) cleanLive(w http.ResponseWriter, r *http.Request, rc *http.Respons
 	}
 	// conociendo ya las pistas basta un análisis corto; si aun así falla, el reproductor reintenta con «clean» y se analiza más
 	analyze := "1000000"
-	if in == nil || r.URL.Query().Get("clean") != "" {
+	if c := r.URL.Query().Get("clean"); in == nil || c != "" && c != "3" {
 		analyze = "3000000"
 	}
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
 		// sin «nobuffer»: descartaba lo leído al analizar el canal y había que esperar otra vez a un fotograma clave
 		"-fflags", "+genpts+discardcorrupt", "-analyzeduration", analyze, "-probesize", "4000000",
 		"-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0?"}
-	if enc { // MPEG-2 (canales SD) o HEVC sin soporte en el aparato
+	if enc { // MPEG-2 (canales SD), HEVC sin soporte en el aparato o vídeo del que no saca imagen
 		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "8M", "-bufsize", "8M", "-bf", "0", "-g", "50",
 			"-pix_fmt", "yuv420p", "-vf", "yadif=deint=interlaced,scale='min(1920,iw)':-2")
 	} else {
